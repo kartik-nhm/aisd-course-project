@@ -29,6 +29,47 @@ const VERNACULAR_SYNONYMS = {
 };
 
 /**
+ * Communicable syndromes eligible for epidemiological outbreak surveillance.
+ * Non-communicable issues (trauma, migraine, tension headache, dysmenorrhea) are excluded.
+ */
+const COMMUNICABLE_CONDITIONS = new Set([
+  'dengue',
+  'malaria',
+  'flu',
+  'influenza',
+  'fever',
+  'covid',
+  'cholera',
+  'typhoid',
+  'gastroenteritis',
+  'stomach',
+  'cough',
+]);
+
+const NON_COMMUNICABLE_CONDITIONS = new Set([
+  'trauma_abdominal',
+  'trauma_musculoskeletal',
+  'trauma_injury',
+  'migraine',
+  'migraine_gastric',
+  'headache',
+  'menstruation',
+  'muscle_pain',
+  'back_pain',
+  'chest_pain',
+  'general',
+  'general_triage',
+  'greeting',
+  'clarification_needed',
+]);
+
+function isCommunicable(condition) {
+  const norm = normalizeCondition(condition);
+  if (NON_COMMUNICABLE_CONDITIONS.has(norm)) return false;
+  return COMMUNICABLE_CONDITIONS.has(norm);
+}
+
+/**
  * Standardizes disease / condition names for aggregation, supporting vernacular terms.
  */
 function normalizeCondition(condition) {
@@ -79,15 +120,28 @@ async function detectSurges({ ChatQueryLog, threshold = 5, windowHours = 24 }) {
         detectedCondition: { $exists: true, $ne: '' },
       },
     },
+    // Deduplication step: unique patient per condition & pincode in the window
     {
       $group: {
         _id: {
           pincode: '$pincode',
           condition: '$detectedCondition',
+          userId: { $ifNull: ['$userId', '$_id'] },
+        },
+        lastDetectedAt: { $max: '$createdAt' },
+        sampleQuery: { $first: '$queryText' },
+      },
+    },
+    // Aggregate distinct patient count per pincode & condition
+    {
+      $group: {
+        _id: {
+          pincode: '$_id.pincode',
+          condition: '$_id.condition',
         },
         queryCount: { $sum: 1 },
-        sampleQueries: { $push: '$queryText' },
-        lastDetectedAt: { $max: '$createdAt' },
+        sampleQueries: { $push: '$sampleQuery' },
+        lastDetectedAt: { $max: '$lastDetectedAt' },
       },
     },
     {
@@ -108,24 +162,29 @@ async function detectSurges({ ChatQueryLog, threshold = 5, windowHours = 24 }) {
 
   const results = await ChatQueryLog.aggregate(pipeline);
 
-  return results.map((record) => {
-    const condition = normalizeCondition(record.condition);
-    return {
-      pincode: record.pincode,
-      condition,
-      queryCount: record.queryCount,
-      threshold,
-      windowHours,
-      severity: record.queryCount >= threshold * 2 ? 'CRITICAL_SURGE' : 'ELEVATED_SURGE',
-      recommendedMedicines: getRecommendedMedicines(condition),
-      timestamp: record.lastDetectedAt || new Date(),
-    };
-  });
+  return results
+    .filter((record) => isCommunicable(record.condition))
+    .map((record) => {
+      const condition = normalizeCondition(record.condition);
+      return {
+        pincode: record.pincode,
+        condition,
+        queryCount: record.queryCount,
+        threshold,
+        windowHours,
+        severity: record.queryCount >= threshold * 2 ? 'CRITICAL_SURGE' : 'ELEVATED_SURGE',
+        recommendedMedicines: getRecommendedMedicines(condition),
+        timestamp: record.lastDetectedAt || new Date(),
+      };
+    });
 }
 
 module.exports = {
   detectSurges,
   normalizeCondition,
   getRecommendedMedicines,
+  isCommunicable,
+  COMMUNICABLE_CONDITIONS,
+  NON_COMMUNICABLE_CONDITIONS,
   ESSENTIAL_MEDICINES_MAP,
 };

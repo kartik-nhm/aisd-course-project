@@ -48,10 +48,34 @@ function SectionIcon({ type, className }) {
 
 /* ─── Resilient Client-Side Clinical Fallback Synthesizer ─── */
 function getResilientLocalAdvice(query) {
-  const text = String(query || '').toLowerCase();
+  const text = String(query || '').toLowerCase().trim();
+
+  // 0. Conversational Greeting / Non-Clinical Check
+  const greetingWords = ['hello', 'hi', 'hey', 'namaste', 'namaskara', 'greetings', 'good morning', 'good afternoon', 'good evening', 'who are you', 'what can you do', 'how are you', 'thank you', 'thanks'];
+  const hasGreeting = greetingWords.some((g) => text === g || text.startsWith(g + ' ') || text.endsWith(' ' + g));
+  const hasSymptoms = ['pain', 'dard', 'novu', 'nusatet', 'fever', 'bukhar', 'jwara', 'cough', 'kemmu', 'vomit', 'stomach', 'head', 'tali', 'thale', 'chhati', 'chest', 'bleed'].some((w) => text.includes(w));
+  if (hasGreeting && !hasSymptoms) {
+    return {
+      conditionTitle: 'Clinical AI Assistant',
+      conditionSlug: 'greeting',
+      detectedLang: 'English',
+      isVernacular: false,
+      answer: 'Hello! I am your Clinical Medical AI Assistant. How can I help you today? Please describe your symptoms or any health questions you have.',
+      sections: null,
+      followUps: [
+        'I have a headache and eye strain',
+        'Mujhe bukhar aur sar dard hai',
+        'Stomach ache and acid reflux',
+        'Nang tali nusatet',
+      ],
+    };
+  }
+
+  const isNegatedFall = /\b(not|didn't|did not|never|no)\s+(fall|fell|falling|injury|trauma|hit|accident|slip)\b/i.test(text);
 
   // 1. Blunt Abdominal Trauma / Fall Injury
   if (
+    !isNegatedFall &&
     (text.includes('fall') || text.includes('fell') || text.includes('accident') || text.includes('injury') || text.includes('hit') || text.includes('chot') || text.includes('slip') || text.includes('trip')) &&
     (text.includes('stomach') || text.includes('pet') || text.includes('abdomen') || text.includes('belly') || text.includes('hotte'))
   ) {
@@ -97,6 +121,62 @@ function getResilientLocalAdvice(query) {
         'When is stomach pain after a fall considered a medical emergency?',
         'Why are painkillers like Ibuprofen strictly forbidden after an injury or fall?',
         'What tests do doctors perform to check for internal bleeding after a fall?'
+      ]
+    };
+  }
+
+  // 1b. Cephalea & Tension / Migraine Headache (Isolated)
+  if (
+    (text.includes('head') || text.includes('sar') || text.includes('tale') || text.includes('tali') || text.includes('thale') || text.includes('migraine')) &&
+    (text.includes('pain') || text.includes('dard') || text.includes('novu') || text.includes('nusatet') || text.includes('panin') || text.includes('ache') || text.includes('headache') || text.includes('migraine'))
+  ) {
+    const isKanglish = text.includes('tali') || text.includes('thale') || text.includes('tale') || text.includes('nusatet');
+    const isHinglish = text.includes('sar') || text.includes('dard');
+    return {
+      conditionTitle: 'Cephalea & Tension / Migraine Headache Management',
+      conditionSlug: 'headache',
+      detectedLang: isKanglish ? 'Romanized Kannada (Kanglish)' : isHinglish ? 'Romanized Hindi (Hinglish)' : 'English',
+      isVernacular: isKanglish || isHinglish,
+      answer: isKanglish
+        ? 'Tale novu (headache) samanyavagi tanava, screen noduvudu athava dehydration-ninda aguttade. Shanta kotadiyalli aaram madi, neeru kudiyiri.'
+        : isHinglish
+        ? 'Sar dard hona aksar thakan, tanav ya paani ki kami ki wajah se hota hai. Shaant kamre mein aaram karna aur paani peena asardaar hota hai.'
+        : 'Experiencing head pain or a tension headache is commonly triggered by scalp/neck muscular contraction, prolonged screen exposure, dehydration, or stress. Resting in a quiet, low-light environment and rehydrating provide prompt relief.',
+      sections: [
+        {
+          heading: 'Care Guidance & Home Remedies',
+          icon: 'home',
+          items: [
+            'Retreat to a cool, dimly lit, silent room away from bright screens and noisy stimuli.',
+            'Hydration: Drink 500ml of cool water or electrolyte fluid immediately.',
+            'Apply an ice pack wrapped in a clean towel across your forehead or temples for 15-minute intervals.',
+            'Gently massage your neck and shoulder muscles to release cervical tension.'
+          ]
+        },
+        {
+          heading: 'Recommended Over-The-Counter Options',
+          icon: 'pill',
+          items: [
+            'Paracetamol 650mg or Ibuprofen 400mg taken with a full glass of water.',
+            'A small cup of warm tea or black coffee (caffeine provides mild cranial vasoconstriction).',
+            'Herbal balms containing menthol applied to temples for sensory cooling.'
+          ]
+        },
+        {
+          heading: 'Red Flag Warning Signs',
+          icon: 'alert',
+          subtext: 'Seek immediate emergency clinical care if you notice:',
+          items: [
+            'Sudden explosive "thunderclap" headache reaching maximum intensity within seconds.',
+            'Headache with stiff neck, high fever, mental confusion, or altered speech.',
+            'Focal neurological deficits: unilateral weakness, vision loss, or facial numbness.'
+          ]
+        }
+      ],
+      followUps: [
+        'What is the difference between a tension headache and a migraine?',
+        'Does drinking water cure dehydration headaches?',
+        'When should I see a doctor for recurring headaches?'
       ]
     };
   }

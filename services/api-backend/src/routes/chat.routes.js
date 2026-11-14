@@ -16,8 +16,12 @@
 const express = require('express');
 const ChatQueryLog = require('../models/ChatQueryLog');
 const PharmacyAlert = require('../models/PharmacyAlert');
-const { detectSurges } = require('../../../../modules/pharmacy-alerts');
-const { generateRAGResponse } = require('../../../../modules/multilingual-chatbot');
+const { detectSurges, isCommunicable } = require('../../../../modules/pharmacy-alerts');
+const {
+  generateRAGResponse,
+  buildSafeClinicalPayload,
+  semanticFallbackMatcher,
+} = require('../../../../modules/multilingual-chatbot');
 const { env } = require('../config/env');
 
 const router = express.Router();
@@ -535,35 +539,64 @@ function analyzeClinicalQuery(rawText, langKey) {
   };
 }
 
+const TRIAGE_SYSTEM_PROMPT = `You are an expert Clinical Triage NLU Engine supporting English, Hinglish, and Kanglish (including North Karnataka dialects like 'nang tali nusatet' / 'thale novu' / 'hotte novu').
+Analyze the patient query and return ONLY valid JSON matching this exact schema:
+{
+  "intent": "greeting" | "clinical_triage" | "clarification_needed",
+  "detected_language": "English" | "Romanized Hindi (Hinglish)" | "Romanized Kannada (Kanglish)",
+  "clinical_extraction": {
+    "canonical_symptoms": ["string"],
+    "anatomical_site": "head" | "abdomen" | "chest" | "back" | "musculoskeletal" | "systemic" | "other",
+    "mechanism": "blunt_trauma" | "fall" | "infectious" | "digestive" | "degenerative" | "unknown",
+    "negated_findings": ["string"],
+    "red_flags_present": boolean
+  },
+  "matched_protocol_id": "trauma_abdominal" | "trauma_musculoskeletal" | "migraine_gastric" | "headache" | "menstruation" | "fever" | "dengue" | "stomach" | "chest_pain" | "muscle_pain" | "cough" | "general_triage" | "none",
+  "physician_narrative": "A warm, 2-sentence empathetic response or clarifying intake question in the patient's language"
+}
+
+PROTOCOL GUIDELINES:
+- 'trauma_abdominal': Abdominal / stomach pain resulting from a physical fall, impact, or blunt trauma. NEVER select this if the patient explicitly negates a fall (e.g., 'did not fall', 'didn\\'t fall').
+- 'trauma_musculoskeletal': Extremity sprains, fractures, joint injuries from a fall or accident.
+- 'migraine_gastric': Concurrent migraine/severe headache AND stomach pain/nausea/vomiting.
+- 'headache': Tension headaches, migraines, cranial pain, head aches ('tale novu', 'nang tali nusatet', 'sar dard', 'head paining').
+- 'menstruation': Dysmenorrhea, period cramps, pelvic/uterine pain.
+- 'fever': Acute febrile illness, elevated temperature, chills ('bukhar', 'jwara', 'taap').
+- 'dengue': High fever with retro-orbital eye pain, rash, breakbone joint pain, or suspected platelet drop.
+- 'stomach': Acute gastroenteritis, indigestion, food poisoning, acidity, loose motions, stomach ache WITHOUT physical trauma.
+- 'chest_pain': Chest discomfort, tightness, angina, cardiopulmonary distress.
+- 'muscle_pain': Workout soreness, DOMS, post-exercise body aches.
+- 'cough': Respiratory infection, pharyngitis, cold, sore throat, cough ('khansi', 'kemmu').
+- 'general_triage': General health queries or nonspecific discomfort.
+- 'none': Greetings, pleasantries, non-clinical messages ('hello', 'hi', 'namaste', 'thank you').
+
+CRITICAL CLINICAL RULES:
+1. RESPECT NEGATIONS: If a patient says 'I did NOT fall' or 'didn\\'t hit anything', mechanism is NOT blunt_trauma. Do NOT select trauma protocols.
+2. VERNACULAR VOCABULARY:
+   - 'tali', 'thale', 'tale', 'sar', 'sir' = HEAD.
+   - 'nusatet', 'nusateta', 'novu', 'novtidhe', 'dard' = PAIN.
+   - 'nang tali nusatet' means 'my head is paining' -> anatomical_site: 'head', matched_protocol_id: 'headache'.
+   - 'hotte', 'pet' = ABDOMEN / STOMACH.
+   - 'biddini', 'bidde', 'gira', 'fall' = FALL / TRAUMA.
+3. If intent is 'greeting', matched_protocol_id MUST be 'none' and physician_narrative must be a friendly, warm intake greeting asking how to help.
+4. Return ONLY the JSON object. No explanation, no markdown ticks.`;
+
 /**
- * Live TokenLab AMD Qwen3.8-27B generation with Vector RAG augmentation
+ * Neural NLU & Triage Parser: Front of Pipeline using Qwen3.8-27B (AMD TokenLab)
  */
-async function callQwenTokenLabIfAvailable(query, langMeta, ragContext) {
+async function parseClinicalQueryWithQwen(query, activeLang) {
   const apiBase = env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1';
   const apiKey = env.TOKENLAB_API_KEY || 'tl-82f27ac67687de9b8780859eb27629f23e8181fa745b834f';
   const model = env.TOKENLAB_MODEL || 'Qwen3.8-27B';
 
   if (!apiKey) return null;
-
   const endpoint = `${apiBase.replace(/\/$/, '')}/chat/completions`;
-
-  const isGreeting = ragContext?.isGreeting || ragContext?.condition === 'greeting';
-
-  const systemPrompt = isGreeting
-    ? `You are an expert clinical medical AI doctor on the Smart Telehealth Platform, powered by Qwen3.8-27B on AMD infrastructure.
-Language: ${langMeta.language}.
-The patient has sent a polite greeting or check-in. Respond warmly and conversationally in 1 to 2 sentences in ${langMeta.language}, welcoming them, introducing yourself as the clinical AI assistant, and asking what health symptoms or medical concerns they have today.`
-    : `You are an expert clinical medical AI doctor on the Smart Telehealth Platform, powered by Qwen3.8-27B on AMD infrastructure.
-Language: ${langMeta.language}.
-${ragContext?.conditionTitle ? `Clinical Condition: ${ragContext.conditionTitle}.` : ''}
-
-Respond directly to the patient in 2 brief, compassionate, medically rigorous sentences in ${langMeta.language}. State immediate home care steps and key red flags.`;
 
   const executeCall = async (attempt = 1) => {
     const startTime = Date.now();
-    console.log(`[TokenLab Qwen] Invoking ${model} (attempt ${attempt}) for "${query}" (${langMeta.language})...`);
+    console.log(`[TokenLab Qwen] Invoking ${model} NLU (attempt ${attempt}) for "${query}" (${activeLang})...`);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
+    const timeout = setTimeout(() => controller.abort(), 25000);
 
     try {
       const res = await fetch(endpoint, {
@@ -575,11 +608,11 @@ Respond directly to the patient in 2 brief, compassionate, medically rigorous se
         body: JSON.stringify({
           model: model,
           messages: [
-            { role: 'system', content: systemPrompt },
+            { role: 'system', content: TRIAGE_SYSTEM_PROMPT },
             { role: 'user', content: query },
           ],
-          max_tokens: 100,
-          temperature: 0.15,
+          max_tokens: 350,
+          temperature: 0.1,
           reasoning_effort: 'none',
         }),
         signal: controller.signal,
@@ -598,28 +631,16 @@ Respond directly to the patient in 2 brief, compassionate, medically rigorous se
       }
 
       const json = await res.json();
-      const content = (json?.choices?.[0]?.message?.content || json?.choices?.[0]?.message?.reasoning || '').trim();
+      const content = (json?.choices?.[0]?.message?.content || '').trim();
       if (!content) {
         console.warn(`[TokenLab Qwen] Empty content received (attempt ${attempt}) after ${elapsed}ms`);
         return null;
       }
 
-      console.log(`[TokenLab Qwen] Successfully received response in ${elapsed}ms from ${model}`);
-
-      return {
-        narrative: content,
-        condition_slug: isGreeting ? 'greeting' : (ragContext?.condition_slug || ragContext?.condition || 'general'),
-        condition_title: isGreeting ? 'Clinical AI Assistant' : (ragContext?.condition_title || ragContext?.conditionTitle || 'Clinical Assessment'),
-        sections: isGreeting ? null : (ragContext?.sections || null),
-        followUps: ragContext?.followUps || [],
-        ragTelemetry: {
-          isRagRetrieved: !isGreeting,
-          similarityScore: isGreeting ? 100 : (ragContext?.ragTelemetry?.similarityScore || 96),
-          contextSource: isGreeting ? `AMD TokenLab (${model}) Intake` : `AMD TokenLab (${model}) + Vector RAG`,
-          model: model,
-          provider: 'AMD TokenLab',
-        },
-      };
+      console.log(`[TokenLab Qwen] Successfully parsed structured triage JSON in ${elapsed}ms from ${model}`);
+      const cleaned = content.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+      const parsed = JSON.parse(cleaned);
+      return parsed;
     } catch (err) {
       clearTimeout(timeout);
       console.warn(`[TokenLab Qwen] Error (attempt ${attempt}) after ${Date.now() - startTime}ms:`, err.message);
@@ -707,25 +728,47 @@ router.post('/message', async (req, res) => {
     const pincode = clientPincode || extractPincode(message, '560001');
     const langKey = activeLang.includes('Hindi') ? 'hi' : activeLang.includes('Kannada') ? 'kn' : 'en';
 
-    // 1. Retrieve Vector Knowledge Base Guidelines
-    const vectorRagBaseline = await generateRAGResponse(message, langKey, { language: activeLang });
+    // ─────────────────────────────────────────────────────────────
+    // INVERTED PIPELINE:
+    // 1. NEURAL NLU & TRIAGE PARSER (Qwen3.8-27B Structured JSON)
+    // ─────────────────────────────────────────────────────────────
+    let clinicalResult = null;
+    let llmParsed = await parseClinicalQueryWithQwen(message, activeLang);
 
-    // 2. Try Live AMD TokenLab Qwen3.8-27B with Vector RAG augmentation
-    let clinicalResult = await callQwenTokenLabIfAvailable(message, { language: activeLang, langKey }, vectorRagBaseline);
-
-    // 3. Fallback to Live Gemini if configured
-    if (!clinicalResult) {
-      clinicalResult = await callGeminiIfAvailable(message, { language: activeLang });
+    // Fallback to Gemini JSON mode if TokenLab fails
+    if (!llmParsed) {
+      const geminiResult = await callGeminiIfAvailable(message, { language: activeLang });
+      if (geminiResult) {
+        llmParsed = {
+          intent: 'clinical_triage',
+          detected_language: activeLang,
+          matched_protocol_id: geminiResult.condition_slug || 'general_triage',
+          physician_narrative: geminiResult.narrative,
+          clinical_extraction: {
+            canonical_symptoms: [],
+            anatomical_site: 'other',
+            mechanism: 'unknown',
+            negated_findings: [],
+            red_flags_present: false,
+          },
+        };
+      }
     }
 
-    // 4. Fallback to resilient local Vector RAG Engine if remote LLMs are unavailable
-    if (!clinicalResult) {
-      clinicalResult = vectorRagBaseline;
+    // ─────────────────────────────────────────────────────────────
+    // 2. DETERMINISTIC CLINICAL SAFETY GATE (Node.js Ground-Truth)
+    // ─────────────────────────────────────────────────────────────
+    if (llmParsed) {
+      clinicalResult = buildSafeClinicalPayload(llmParsed, langKey);
+    } else {
+      console.warn('[ChatRoute] Remote LLMs offline or timed out; activating local semantic fallback');
+      clinicalResult = semanticFallbackMatcher(message, langKey);
     }
 
     const condition = clinicalResult.condition_slug || clinicalResult.condition || 'general';
     const conditionTitle = clinicalResult.condition_title || clinicalResult.title;
     const replySections = clinicalResult.sections;
+    const isSurveillanceEligible = clinicalResult.surveillanceEligible !== false && isCommunicable(condition);
 
     // Asynchronously log query to ChatQueryLog for regional surveillance
     try {
@@ -742,63 +785,68 @@ router.post('/message', async (req, res) => {
       console.warn('[ChatRoute] Log warning:', logErr.message);
     }
 
-    // Run rapid surge detection
+    // ─────────────────────────────────────────────────────────────
+    // 3. DEDUPLICATED SYNDROMIC SURVEILLANCE (Module 5)
+    // Only communicable conditions trigger surge detection
+    // ─────────────────────────────────────────────────────────────
     let surgeAlertCreated = false;
     let alertDetails = null;
 
-    try {
-      const alerts = await detectSurges({
-        ChatQueryLog,
-        threshold: env.PHARMACY_SURGE_THRESHOLD || 5,
-        windowHours: env.PHARMACY_SURGE_WINDOW_HOURS || 24,
-      });
-
-      const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim() && a.condition === condition);
-      if (matchingAlert) {
-        surgeAlertCreated = true;
-        alertDetails = matchingAlert;
-
-        // Broadcast alert over STOMP WebSocket
-        const stompBroker = getStompBroker(req);
-        if (stompBroker) {
-          try {
-            const payload = JSON.stringify({
-              type: 'SURGE_ALERT',
-              pincode: matchingAlert.pincode,
-              condition: matchingAlert.condition,
-              queryCount: matchingAlert.queryCount,
-              threshold: matchingAlert.threshold,
-              severity: matchingAlert.severity,
-              recommendedMedicines: matchingAlert.recommendedMedicines,
-              timestamp: new Date().toISOString(),
-            });
-            if (typeof stompBroker.broadcastToTopic === 'function') {
-              stompBroker.broadcastToTopic(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
-              stompBroker.broadcastToTopic('/topic/pharmacy/alerts', payload);
-            } else if (typeof stompBroker.broadcast === 'function') {
-              stompBroker.broadcast(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
-              stompBroker.broadcast('/topic/pharmacy/alerts', payload);
-            }
-          } catch (wsErr) {
-            console.warn('[ChatRoute] WebSocket broadcast warning:', wsErr.message);
-          }
-        }
-
-        // Record alert in PharmacyAlert collection
-        await PharmacyAlert.create({
-          alertId: `alert-${Date.now()}-${matchingAlert.pincode}`,
-          pincode: matchingAlert.pincode,
-          condition: matchingAlert.condition,
-          queryCount: matchingAlert.queryCount,
-          threshold: matchingAlert.threshold,
-          severity: matchingAlert.severity,
-          recommendedMedicines: matchingAlert.recommendedMedicines,
-          status: 'ACTIVE',
-          createdAt: new Date(),
+    if (isSurveillanceEligible) {
+      try {
+        const alerts = await detectSurges({
+          ChatQueryLog,
+          threshold: env.PHARMACY_SURGE_THRESHOLD || 5,
+          windowHours: env.PHARMACY_SURGE_WINDOW_HOURS || 24,
         });
+
+        const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim() && a.condition === condition);
+        if (matchingAlert) {
+          surgeAlertCreated = true;
+          alertDetails = matchingAlert;
+
+          // Broadcast alert over STOMP WebSocket
+          const stompBroker = getStompBroker(req);
+          if (stompBroker) {
+            try {
+              const payload = JSON.stringify({
+                type: 'SURGE_ALERT',
+                pincode: matchingAlert.pincode,
+                condition: matchingAlert.condition,
+                queryCount: matchingAlert.queryCount,
+                threshold: matchingAlert.threshold,
+                severity: matchingAlert.severity,
+                recommendedMedicines: matchingAlert.recommendedMedicines,
+                timestamp: new Date().toISOString(),
+              });
+              if (typeof stompBroker.broadcastToTopic === 'function') {
+                stompBroker.broadcastToTopic(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
+                stompBroker.broadcastToTopic('/topic/pharmacy/alerts', payload);
+              } else if (typeof stompBroker.broadcast === 'function') {
+                stompBroker.broadcast(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
+                stompBroker.broadcast('/topic/pharmacy/alerts', payload);
+              }
+            } catch (wsErr) {
+              console.warn('[ChatRoute] WebSocket broadcast warning:', wsErr.message);
+            }
+          }
+
+          // Record alert in PharmacyAlert collection
+          await PharmacyAlert.create({
+            alertId: `alert-${Date.now()}-${matchingAlert.pincode}`,
+            pincode: matchingAlert.pincode,
+            condition: matchingAlert.condition,
+            queryCount: matchingAlert.queryCount,
+            threshold: matchingAlert.threshold,
+            severity: matchingAlert.severity,
+            recommendedMedicines: matchingAlert.recommendedMedicines,
+            status: 'ACTIVE',
+            createdAt: new Date(),
+          });
+        }
+      } catch (surgeErr) {
+        console.warn('[ChatRoute] Surge surveillance non-critical error:', surgeErr.message);
       }
-    } catch (surgeErr) {
-      console.warn('[ChatRoute] Surge surveillance non-critical error:', surgeErr.message);
     }
 
     return res.json({

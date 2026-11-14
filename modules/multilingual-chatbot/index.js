@@ -5,14 +5,20 @@
 
 const {
   CLINICAL_KNOWLEDGE_BASE,
+  PROTOCOL_MAP,
   normalizeQueryAndExtractEntities,
   retrieveClinicalVectorDocs,
   generateRAGResponse,
+  buildSafeClinicalPayload,
+  semanticFallbackMatcher,
 } = require('./vectorRAGEngine');
 
 module.exports = {
   CLINICAL_KNOWLEDGE_BASE,
+  PROTOCOL_MAP,
   normalizeQueryAndExtractEntities,
   retrieveClinicalVectorDocs,
   generateRAGResponse,
+  buildSafeClinicalPayload,
+  semanticFallbackMatcher,
 };

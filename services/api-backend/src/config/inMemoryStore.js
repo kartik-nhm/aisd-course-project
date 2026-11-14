@@ -141,30 +141,96 @@ class InMemoryCollection {
     let filtered = [...this.data];
     for (const stage of pipeline) {
       if (stage.$match) {
-        filtered = filtered.filter((item) => this._matches(item, stage.$match));
+        filtered = filtered.filter((item) => {
+          for (const [k, v] of Object.entries(stage.$match)) {
+            if (v && typeof v === 'object' && v.$gte) {
+              const itemVal = item[k] ? new Date(item[k]) : null;
+              if (!itemVal || itemVal < v.$gte) return false;
+            } else if (v && typeof v === 'object' && v.$exists !== undefined) {
+              const exists = item[k] !== undefined && item[k] !== null && item[k] !== '';
+              if (exists !== v.$exists) return false;
+            } else if (v && typeof v === 'object' && v.$ne !== undefined) {
+              if (item[k] === v.$ne) return false;
+            } else if (k === 'queryCount' && v && typeof v === 'object' && v.$gte) {
+              if ((item.queryCount || 0) < v.$gte) return false;
+            } else if (item[k] !== v) {
+              return false;
+            }
+          }
+          return true;
+        });
       }
       if (stage.$group) {
         const groups = {};
+        const idSpec = stage.$group._id;
+
         for (const item of filtered) {
-          const pincode = item.pincode;
-          const condition = item.detectedCondition;
-          const key = `${pincode}:::${condition}`;
+          const resolveVal = (specVal) => {
+            if (typeof specVal === 'string' && specVal.startsWith('$')) {
+              const path = specVal.slice(1);
+              if (path.startsWith('_id.')) {
+                return item._id?.[path.slice(4)];
+              }
+              return item[path];
+            }
+            if (specVal && typeof specVal === 'object' && specVal.$ifNull) {
+              const [val1, val2] = specVal.$ifNull;
+              const r1 = resolveVal(val1);
+              return r1 !== undefined && r1 !== null && r1 !== '' ? r1 : resolveVal(val2);
+            }
+            return specVal;
+          };
+
+          let pincode, condition, userId, key;
+          if (idSpec && typeof idSpec === 'object') {
+            pincode = resolveVal(idSpec.pincode) || item.pincode || item._id?.pincode;
+            condition = resolveVal(idSpec.condition) || item.detectedCondition || item.condition || item._id?.condition;
+            userId = idSpec.userId ? resolveVal(idSpec.userId) : undefined;
+            key = userId !== undefined
+              ? `${pincode}:::${condition}:::${userId}`
+              : `${pincode}:::${condition}`;
+          } else {
+            pincode = item.pincode;
+            condition = item.detectedCondition || item.condition;
+            key = `${pincode}:::${condition}`;
+          }
+
           if (!groups[key]) {
             groups[key] = {
-              condition,
+              _id: { pincode, condition, userId },
               pincode,
+              condition,
               queryCount: 0,
               sampleQueries: [],
-              lastDetectedAt: item.createdAt,
+              lastDetectedAt: item.lastDetectedAt || item.createdAt || new Date(),
             };
           }
+
           groups[key].queryCount += 1;
-          groups[key].sampleQueries.push(item.queryText);
-          if (new Date(item.createdAt) > new Date(groups[key].lastDetectedAt)) {
-            groups[key].lastDetectedAt = item.createdAt;
+          const queryText = item.queryText || item.sampleQuery;
+          if (queryText) {
+            groups[key].sampleQuery = queryText;
+            groups[key].sampleQueries.push(queryText);
+          }
+          const itemDate = new Date(item.lastDetectedAt || item.createdAt || 0);
+          if (itemDate > new Date(groups[key].lastDetectedAt)) {
+            groups[key].lastDetectedAt = itemDate;
           }
         }
         filtered = Object.values(groups);
+      }
+      if (stage.$project) {
+        filtered = filtered.map((doc) => {
+          const projected = {};
+          for (const [k, v] of Object.entries(stage.$project)) {
+            if (v === 1) {
+              projected[k] = doc[k];
+            } else if (typeof v === 'string' && v.startsWith('$_id.')) {
+              projected[k] = doc._id?.[v.slice(5)];
+            }
+          }
+          return projected;
+        });
       }
     }
     return filtered;
