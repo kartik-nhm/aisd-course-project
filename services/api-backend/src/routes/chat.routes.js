@@ -557,7 +557,7 @@ Respond directly to the patient in 2 brief, compassionate, medically rigorous se
     const startTime = Date.now();
     console.log(`[TokenLab Qwen] Invoking ${model} (attempt ${attempt}) for "${query}" (${langMeta.language})...`);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const timeout = setTimeout(() => controller.abort(), 30000);
 
     try {
       const res = await fetch(endpoint, {
@@ -572,7 +572,7 @@ Respond directly to the patient in 2 brief, compassionate, medically rigorous se
             { role: 'system', content: systemPrompt },
             { role: 'user', content: query },
           ],
-          max_tokens: 75,
+          max_tokens: 100,
           temperature: 0.15,
           reasoning_effort: 'none',
         }),
@@ -592,7 +592,7 @@ Respond directly to the patient in 2 brief, compassionate, medically rigorous se
       }
 
       const json = await res.json();
-      const content = json?.choices?.[0]?.message?.content?.trim();
+      const content = (json?.choices?.[0]?.message?.content || json?.choices?.[0]?.message?.reasoning || '').trim();
       if (!content) {
         console.warn(`[TokenLab Qwen] Empty content received (attempt ${attempt}) after ${elapsed}ms`);
         return null;
