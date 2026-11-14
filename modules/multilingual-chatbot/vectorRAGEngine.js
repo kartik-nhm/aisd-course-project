@@ -518,6 +518,12 @@ function normalizeQueryAndExtractEntities(rawText) {
     entities.symptoms.push('cough');
   }
 
+  // 4. Intent detection: Greeting / Conversational intake check
+  const greetingWords = ['hello', 'hi', 'hey', 'namaste', 'namaskara', 'greetings', 'good morning', 'good afternoon', 'good evening', 'who are you', 'what can you do', 'how are you', 'thank you', 'thanks'];
+  const hasGreeting = greetingWords.some((g) => cleaned === g || cleaned.startsWith(g + ' ') || cleaned.endsWith(' ' + g));
+  const hasClinicalSymptoms = entities.symptoms.length > 0 || entities.anatomy.length > 0 || entities.isTrauma;
+  entities.isGreeting = hasGreeting && !hasClinicalSymptoms;
+
   return entities;
 }
 
@@ -612,6 +618,37 @@ function retrieveClinicalVectorDocs(query, topK = 3) {
  */
 async function generateRAGResponse(query, langKey = 'en', langMeta = { language: 'English' }) {
   const normalized = normalizeQueryAndExtractEntities(query);
+
+  // Conversational Intake / Greeting: return friendly triage welcome without unsolicited clinical cards
+  if (normalized.isGreeting) {
+    return {
+      condition: 'greeting',
+      condition_title: 'Clinical AI Assistant',
+      conditionTitle: 'Clinical AI Assistant',
+      condition_slug: 'greeting',
+      title: 'Clinical AI Assistant',
+      isGreeting: true,
+      narrative: langKey === 'hi'
+        ? 'Namaste! Main aapka Medical AI Doctor hoon. Aaj main aapki sehat ke baare mein kaise madad kar sakta hoon? Kripya apne lakshan batayein.'
+        : langKey === 'kn'
+        ? 'Namaskara! Naanu nimma Medical AI Doctor. Nimma aarogya samasye athava lakshanagalannu thilisi, naanu nimage sahayakavaguvenu.'
+        : 'Hello! I am your Clinical Medical AI Assistant. How can I help you today? Please describe your symptoms or any health questions you have.',
+      sections: null,
+      followUps: [
+        'I have a headache and eye strain',
+        'Mujhe bukhar aur sar dard hai',
+        'Stomach ache and acid reflux',
+        'Nang tali nusatet'
+      ],
+      ragTelemetry: {
+        isRagRetrieved: false,
+        similarityScore: 100,
+        contextSource: 'Conversational Greeting Router',
+        matchedCategory: 'Patient Intake & Greeting',
+      },
+    };
+  }
+
   const retrievedMatches = retrieveClinicalVectorDocs(query, 3);
   
   // Guard against defaulting unmatched queries to index 0 (trauma_abdominal)

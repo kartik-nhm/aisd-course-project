@@ -547,7 +547,13 @@ async function callQwenTokenLabIfAvailable(query, langMeta, ragContext) {
 
   const endpoint = `${apiBase.replace(/\/$/, '')}/chat/completions`;
 
-  const systemPrompt = `You are an expert clinical medical AI doctor on the Smart Telehealth Platform, powered by Qwen3.8-27B on AMD infrastructure.
+  const isGreeting = ragContext?.isGreeting || ragContext?.condition === 'greeting';
+
+  const systemPrompt = isGreeting
+    ? `You are an expert clinical medical AI doctor on the Smart Telehealth Platform, powered by Qwen3.8-27B on AMD infrastructure.
+Language: ${langMeta.language}.
+The patient has sent a polite greeting or check-in. Respond warmly and conversationally in 1 to 2 sentences in ${langMeta.language}, welcoming them, introducing yourself as the clinical AI assistant, and asking what health symptoms or medical concerns they have today.`
+    : `You are an expert clinical medical AI doctor on the Smart Telehealth Platform, powered by Qwen3.8-27B on AMD infrastructure.
 Language: ${langMeta.language}.
 ${ragContext?.conditionTitle ? `Clinical Condition: ${ragContext.conditionTitle}.` : ''}
 
@@ -602,14 +608,14 @@ Respond directly to the patient in 2 brief, compassionate, medically rigorous se
 
       return {
         narrative: content,
-        condition_slug: ragContext?.condition_slug || ragContext?.condition || 'general',
-        condition_title: ragContext?.condition_title || ragContext?.conditionTitle || 'Clinical Assessment',
-        sections: ragContext?.sections || null,
+        condition_slug: isGreeting ? 'greeting' : (ragContext?.condition_slug || ragContext?.condition || 'general'),
+        condition_title: isGreeting ? 'Clinical AI Assistant' : (ragContext?.condition_title || ragContext?.conditionTitle || 'Clinical Assessment'),
+        sections: isGreeting ? null : (ragContext?.sections || null),
         followUps: ragContext?.followUps || [],
         ragTelemetry: {
-          isRagRetrieved: true,
-          similarityScore: ragContext?.ragTelemetry?.similarityScore || 96,
-          contextSource: `AMD TokenLab (${model}) + Vector RAG`,
+          isRagRetrieved: !isGreeting,
+          similarityScore: isGreeting ? 100 : (ragContext?.ragTelemetry?.similarityScore || 96),
+          contextSource: isGreeting ? `AMD TokenLab (${model}) Intake` : `AMD TokenLab (${model}) + Vector RAG`,
           model: model,
           provider: 'AMD TokenLab',
         },
