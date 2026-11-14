@@ -500,36 +500,19 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
       </div>
 
       <div className="flex-1 min-w-0 max-w-[88%]">
-        {/* Language / condition chips */}
-        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+        {/* Clean metadata header */}
+        <div className="flex items-center gap-2 mb-2 text-xs">
+          <span className="font-semibold text-blue-400">
+            {message.conditionTitle || "Clinical Assessment"}
+          </span>
           {message.detectedLang && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <Globe className="w-3 h-3" />
+            <span className="text-[10px] text-slate-400 px-1.5 py-0.5 rounded bg-slate-800/80">
               {message.detectedLang}
             </span>
           )}
-          {message.conditionTitle && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-300 border border-blue-500/25">
-              <Zap className="w-3 h-3 text-blue-400" />
-              {message.conditionTitle}
-            </span>
-          )}
-          {!message.conditionTitle && message.detectedCondition && message.detectedCondition !== 'general' && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 capitalize">
-              <Zap className="w-3 h-3" />
-              {message.detectedCondition}
-            </span>
-          )}
           {message.ragTelemetry?.isRagRetrieved && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-              <Sparkles className="w-3 h-3 text-indigo-400" />
-              Vector RAG ({message.ragTelemetry.similarityScore}%)
-            </span>
-          )}
-          {message.isOffline && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20">
-              <Activity className="w-3 h-3 text-amber-400" />
-              Resilient Offline Mode
+            <span className="text-[10px] text-indigo-300 px-1.5 py-0.5 rounded bg-indigo-500/10">
+              RAG Verified
             </span>
           )}
         </div>
@@ -709,15 +692,10 @@ export default function MultilingualChatPage() {
   }, [messages, loading]);
 
   const samplePrompts = [
-    { label: 'Fall Trauma', text: 'my stomach is paining due to a fall', lang: 'en' },
-    { label: 'Period Pain', text: 'stomach ache during menstruation any remedies?', lang: 'en' },
-    { label: 'Migraine + GI', text: 'stomach ache due to migraines', lang: 'en' },
-    { label: 'Hinglish', text: 'Mujhe 3 din se tez bukhar aur sar dard ho raha hai', lang: 'hi' },
-    { label: 'Kanglish', text: 'Nange tumba jwara mattu kemmu ide', lang: 'kn' },
-    { label: 'Dengue', text: 'Severe headache behind the eyes, high fever and skin rash with chills', lang: 'en' },
-    { label: 'Workout DOMS', text: 'Severe body pain and muscle soreness after heavy workout', lang: 'en' },
-    { label: 'Chest Triage', text: 'Left side chest tightness and shortness of breath', lang: 'en' },
-    { label: 'Stomach Upset', text: 'Pet mein dard aur ulti ka mann ho raha hai', lang: 'hi' },
+    { label: 'Fall Trauma', text: 'my stomach is paining due to a fall' },
+    { label: 'Period Pain', text: 'stomach ache during menstruation any remedies?' },
+    { label: 'Hinglish', text: 'Mujhe 3 din se tez bukhar aur sar dard ho raha hai' },
+    { label: 'Chest Triage', text: 'Left side chest tightness and shortness of breath' },
   ];
 
   const handleSend = async (textToSend) => {
@@ -899,31 +877,25 @@ export default function MultilingualChatPage() {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Quick Prompts */}
-          <div className="px-4 pt-3 pb-2.5 border-t border-slate-800/60 bg-slate-950/60">
-            <div className="flex items-center gap-1.5 mb-2">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-[10px] font-medium text-slate-400 uppercase tracking-wide">Sample Clinical Inquiries</span>
+          {/* Quick Prompts (shown only on initial screen to avoid clutter) */}
+          {messages.length <= 1 && (
+            <div className="px-4 py-2.5 border-t border-slate-800/60 bg-slate-950/50">
+              <div className="flex flex-wrap gap-1.5">
+                {samplePrompts.map((p, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => handleSend(p.text)}
+                    disabled={loading}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-white transition flex items-center gap-1.5"
+                  >
+                    <span className="text-[10px] text-blue-400 font-semibold">{p.label}</span>
+                    <span className="truncate max-w-[220px]">{p.text}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {samplePrompts.map((p, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => handleSend(p.text)}
-                  disabled={loading}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-[11px] text-slate-300 transition disabled:opacity-40 flex items-center gap-1.5"
-                >
-                  <span className={`text-[9px] font-bold uppercase tracking-wide ${
-                    p.lang === 'hi' ? 'text-amber-400' :
-                    p.lang === 'kn' ? 'text-emerald-400' :
-                    'text-blue-400'
-                  }`}>{p.label}</span>
-                  <span className="truncate max-w-[200px]">{p.text}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
 
           {/* Input Bar */}
           <div className="p-3 border-t border-slate-800 bg-slate-950/80">
