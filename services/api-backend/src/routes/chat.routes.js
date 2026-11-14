@@ -1,6 +1,16 @@
 /**
  * Multilingual Medical AI Chatbot & Outbreak Surveillance Routes
  * Module 4 (Multilingual Vernacular Chatbot) & Module 5 (Surge Trigger)
+ *
+ * Provides:
+ * 1. Live Google Gemini LLM generation if GOOGLE_API_KEY is configured.
+ * 2. High-precision Clinical Multi-Symptom NLP Synthesizer (zero-API-key offline mode)
+ *    capable of handling multi-symptom intersections (e.g. migraine + stomach ache,
+ *    menstruation + cramps, workout + muscle pain, chest pain + dyspnea).
+ * 3. Warm, conversational physician narrative + structured clinical cards.
+ * 4. Interactive follow-up suggested prompts.
+ * 5. Vernacular translation & detection (English, Hinglish, Kanglish).
+ * 6. Regional disease outbreak surveillance & STOMP alerting.
  */
 
 const express = require('express');
@@ -25,7 +35,8 @@ function detectLanguageAndScript(text) {
   const hindiKeywords = [
     'mujhe', 'humko', 'mera', 'meri', 'mere', 'bukhar', 'jwar', 'sar dard', 'dard',
     'gale', 'khansi', 'dawa', 'dawakhana', 'din se', 'tez', 'chhati', 'pet', 'ulti',
-    'chakkar', 'khana', 'pina', 'pani', 'dast', 'saas', 'kamzori', 'susthu', 'badan'
+    'chakkar', 'khana', 'pina', 'pani', 'dast', 'saas', 'kamzori', 'susthu', 'badan',
+    'kamar', 'kya', 'kaise', 'theek', 'karna', 'kripya', 'masik'
   ];
   const hasHindiWord = hindiKeywords.some((w) => lower.includes(w));
 
@@ -33,7 +44,7 @@ function detectLanguageAndScript(text) {
   const kannadaKeywords = [
     'nange', 'nanage', 'namage', 'nanna', 'jwara', 'kemmu', 'tale novu', 'mai novu',
     'hotte', 'novu', 'ide', 'agide', 'tumba', 'othu', 'neeru', 'bisi', 'aithu',
-    'swalpa', 'kudiyoke', 'malagoke', 'usiru', 'bedve', 'beku'
+    'swalpa', 'kudiyoke', 'malagoke', 'usiru', 'bedve', 'beku', 'yenu', 'madodu'
   ];
   const hasKannadaWord = kannadaKeywords.some((w) => lower.includes(w));
 
@@ -54,469 +65,523 @@ function extractPincode(text, fallback = '560001') {
   return match ? match[0] : fallback;
 }
 
-/**
- * Expansive Multi-Condition Clinical Knowledge Base
- */
-const CLINICAL_KNOWLEDGE_BASE = {
-  fever: {
-    en: {
-      summary: 'Fever is commonly an immune reaction to viral or bacterial infection.',
-      homeCare: ['Stay hydrated with warm fluids and ORS.', 'Rest in a well-ventilated room.', 'Tepid sponging if temperature exceeds 101°F.'],
-      otcMedicines: ['Paracetamol 500mg/650mg every 6-8 hours as needed (avoid overdose).'],
-      redFlags: ['Persistent high fever (>102°F) for over 3 days.', 'Difficulty breathing, chest pain, or confusion.', 'Stiff neck or persistent vomiting.'],
-    },
-    hi: {
-      summary: 'Bukhar aam taur par viral ya bacterial infection ke khilaf sharir ki pratikriya hai.',
-      homeCare: ['Khub paani aur ORS ghol piyein.', 'Puri tarah aaram karein.', 'Agar bukhar 101°F se zyada ho toh maathe par taaze paani ki patti rakhein.'],
-      otcMedicines: ['Paracetamol 650mg khana khane ke baad le sakte hain (din mein 3 baar se zyada na lein).'],
-      redFlags: ['3 din se zyada tez bukhar rehna.', 'Saans lene mein takleef ya chhati mein dard.', 'Gardan mein akad ya lagatar ultiyan.'],
-    },
-    kn: {
-      summary: 'Jwara samanyavagi viral athava bacterial sankramana viruddha shareerada pratikriye.',
-      homeCare: ['Bisi neeru mattu ORS dharalavagi kudiyiri.', 'Uttama vishranti thegedukolli.', 'Jwara 101°F meeridare thampa batteli netti thudisi.'],
-      otcMedicines: ['Paracetamol 650mg oota aada mele thegedukolli (dina 3 barakkintha hechhagi beda).'],
-      redFlags: ['3 dinagaliginta hechhu theevra jwara.', 'Usiradalu thondare athava edeyalli novu.', 'Kutthige bidadiruva novu athava suthha vamana.'],
-    },
-  },
-  dengue: {
-    en: {
-      summary: 'Dengue is a mosquito-borne viral infection marked by high fever, severe retro-orbital headache, and muscle/joint pains.',
-      homeCare: ['Intense hydration with ORS, coconut water, and soups (minimum 3L/day).', 'Strict bed rest.', 'Monitor platelet counts every 24-48 hours via local lab.'],
-      otcMedicines: ['Take Paracetamol for fever. DO NOT take Ibuprofen, Aspirin, or Diclofenac as they increase bleeding risks.'],
-      redFlags: ['Bleeding from nose, gums, or skin petechiae.', 'Severe persistent abdominal pain.', 'Extreme lethargy or rapid drop in platelet count (<50,000).'],
-    },
-    hi: {
-      summary: 'Dengue macchar ke kaatne se hone wala viral bukhar hai jisme tez bukhar, aankhon ke peeche dard aur jodo mein dard hota hai.',
-      homeCare: ['Prachur matra mein ORS, nariyal paani aur patla khana lein.', 'Pura vishram karein.', 'Platelet count par dhyan dein.'],
-      otcMedicines: ['Sirf Paracetamol lein. Aspirin ya Ibuprofen galti se bhi na lein kyunki yeh khoon patla karti hain.'],
-      redFlags: ['Naak ya masudo se khoon aana.', 'Pet mein asahneeya dard.', 'Chakkar aana ya behoshi ki sthiti.'],
-    },
-    kn: {
-      summary: 'Dengue solleyinda haraduva viral jwara, idaralli theevra jwara, kannina hinde novu mattu sandhi novu kanisuttade.',
-      homeCare: ['Yelaneeru, ORS mattu theluvadaha aaharavannu hecchagi sevisi.', 'Poorna vishranthi.', 'Platelet sankhye parisheelisi.'],
-      otcMedicines: ['Kevala Paracetamol thegedukolli. Ibuprofen athava Aspirin beedave beeda.'],
-      redFlags: ['Mugina athava hidigalinda raktha sravavaguvudu.', 'Hotteyalli theevra novu.', 'Achanakkagi ashaktate.'],
-    },
-  },
-  cough: {
-    en: {
-      summary: 'Cough and bronchitis symptoms typically arise from viral airway irritation, allergens, or seasonal shifts.',
-      homeCare: ['Steam inhalation twice daily.', 'Warm honey and ginger concoctions.', 'Stay well-hydrated to thin respiratory secretions.'],
-      otcMedicines: ['Dextromethorphan syrup for dry cough; Guaifenesin for wet cough.', 'Cetirizine 10mg at bedtime for allergic irritation.'],
-      redFlags: ['Coughing up blood or rust-colored sputum.', 'Shortness of breath at rest.', 'Cough lasting more than 3 weeks.'],
-    },
-    hi: {
-      summary: 'Khansi aam taur par gale aur fefdo mein viral ya allergic jalan ke karan hoti hai.',
-      homeCare: ['Din mein 2 baar garam paani ki bhaap lein.', 'Shehad aur adrak ka ras lein.', 'Gunguna paani piyein.'],
-      otcMedicines: ['Sukhi khansi ke liye Dextromethorphan syrup.', 'Allergy hone par Cetirizine 10mg raat ko lein.'],
-      redFlags: ['Khansi mein khoon aana.', 'Saans lene mein seeti jaisi aawaz ya ghutan.', '3 hafte se zyada khansi rehna.'],
-    },
-    kn: {
-      summary: 'Kemmu samanyavagi gantu athava shwasakosha sankramanadinda baruttade.',
-      homeCare: ['Bisi neerina aavi thegedukolli.', 'Jenu thuppa mattu shunthi rasa sevisi.', 'Kudiyuvudakke bisi neeru balasi.'],
-      otcMedicines: ['Ona kemmige Dextromethorphan syrup.', 'Allergy iddare Cetirizine 10mg rathri thegedukolli.'],
-      redFlags: ['Kemminalli raktha baruvudu.', 'Usiradalu theevra thondare.', '3 varakkinta hechhu kemmu.'],
-    },
-  },
-  headache: {
-    en: {
-      summary: 'Headaches commonly stem from tension, dehydration, eye strain, or migraine episodes.',
-      homeCare: ['Rest in a quiet, dark room.', 'Drink 2 large glasses of water immediately.', 'Gentle neck and temple massage.'],
-      otcMedicines: ['Paracetamol 650mg or Naproxen/Ibuprofen after food.'],
-      redFlags: ['Sudden "thunderclap" severe headache.', 'Headache accompanied by vision loss or limb weakness.', 'Headache with stiff neck and high fever.'],
-    },
-    hi: {
-      summary: 'Sar dard aam taur par tanav, paani ki kami, ya thakan ki wajah se hota hai.',
-      homeCare: ['Shant aur andhere kamre mein aaram karein.', 'Khub paani piyein.', 'Gardan aur sar ki halke haath se maalish karein.'],
-      otcMedicines: ['Paracetamol 650mg khane ke baad lein.'],
-      redFlags: ['Achanak bahut tez sar dard.', 'Aankhon ke aage andhera aana ya sharir sunn padna.', 'Bukhar ke saath gardan mein akad.'],
-    },
-    kn: {
-      summary: 'Tale novu samanyavagi ottada, neerina korate athava thakadininda baruttade.',
-      homeCare: ['Kattale koteyalli shantavagi malagi.', 'Hecchu neeru kudiyiri.', 'Kutthigege thampa patti idi.'],
-      otcMedicines: ['Paracetamol 650mg ootada nantara thegedukolli.'],
-      redFlags: ['Achanakkagi baruvuva theevra tale novu.', 'Drushti thondare athava kai kaalu ashaktate.', 'Jwarada jothe kutthige novu.'],
-    },
-  },
-  stomach: {
-    en: {
-      summary: 'Abdominal discomfort, indigestion, or gastroenteritis caused by contaminated food, acidity, or viral gut irritation.',
-      homeCare: ['BRAT diet (Bananas, Rice, Applesauce, Toast).', 'Frequent sips of Oral Rehydration Salts (ORS).', 'Avoid spicy, greasy, and dairy products for 48 hours.'],
-      otcMedicines: ['Antacid gel/tablets for acidity.', 'ORS packets for electrolyte recovery.', 'Dicyclomine for acute spasms.'],
-      redFlags: ['Severe localized pain in right lower quadrant (suspected appendicitis).', 'Black tarry stools or vomiting blood.', 'Inability to keep liquids down for 24 hours.'],
-    },
-    hi: {
-      summary: 'Pet dard ya gas aam taur par galat khana, acidity ya pet ke infection se hota hai.',
-      homeCare: ['Khichdi, dahi aur kela jaise halka khana lein.', 'ORS ka ghol thoda-thoda karke piyein.', 'Tala-bhuna aur masaledar khana band karein.'],
-      otcMedicines: ['Acidity ke liye antacid syrup ya Pantoprazole.', 'Pet marod ke liye Dicyclomine.'],
-      redFlags: ['Pet ke daayein hisse mein tez dard.', 'Ulti mein khoon ya kaala mal aana.', 'Lagatar ulti hone se paani bhi na rukna.'],
-    },
-    kn: {
-      summary: 'Hotte novu aaharada badalavane, acidity athava bacterial sankramanadinda baruttade.',
-      homeCare: ['Ganji, mosaru anna mathu balehannu sevisi.', 'ORS neeru swalpa swalpa kudiyiri.', 'Khara aahara thurisibidi.'],
-      otcMedicines: ['Acidity ge antacid syrup.', 'Hotte kachuvuvudakke Dicyclomine.'],
-      redFlags: ['Balabhagada theevra hotte novu.', 'Vamanadalli raktha baruvudu.', 'Neeru kooda niladire hanguva theevra vamana.'],
-    },
-  },
-  allergy: {
-    en: {
-      summary: 'Allergic reactions occur when the immune system overreacts to food, pollen, medications, or insect bites.',
-      homeCare: ['Identify and remove immediate contact with suspected allergen.', 'Apply cool compresses to itchy skin areas.', 'Wear loose, breathable cotton clothing.'],
-      otcMedicines: ['Cetirizine 10mg or Fexofenadine 120mg once daily.', 'Calamine lotion for cutaneous itching.'],
-      redFlags: ['Swelling of lips, tongue, face, or throat.', 'Difficulty breathing, wheezing, or stridor.', 'Dizziness, fainting, or anaphylactic shock.'],
-    },
-    hi: {
-      summary: 'Allergy kisi dawa, dhool, khane ya keede ke kaatne se sharir ki tez pratikriya hai.',
-      homeCare: ['Allergy karne wali cheez se door rahein.', 'Khujli wali jagah par thanda paani lagayein.', 'Dheele sooti kapde pehnein.'],
-      otcMedicines: ['Cetirizine 10mg raat ko lein.', 'Khujli ke liye Calamine lotion lagayein.'],
-      redFlags: ['Hoth, jeebh ya gale mein sujan aana.', 'Saans lene mein ghutan hona.', 'Chakkar aakar behosh hona (Anaphylaxis).'],
-    },
-    kn: {
-      summary: 'Allergy aaharada, aushadhiya athava dhoolina viruddha shareerada theevra pratikriye.',
-      homeCare: ['Allergy uNDakida vastuvinda doora iri.', 'Thampa batteli tholisiri.', 'Hathi battagalanu dharisi.'],
-      otcMedicines: ['Cetirizine 10mg dina 1 bar thegedukolli.', 'Calamine lotion lepisiri.'],
-      redFlags: ['Thuti, nalige athava gantu bapu baruvudu.', 'Usiradalu theevra thondare.', 'Achanak murche baruvudu.'],
-    },
-  },
-  muscle_pain: {
-    en: {
-      summary: 'Muscle and body pain (myalgia) after physical activity is typically caused by micro-tears in muscle fibres, lactic acid build-up, or dehydration.',
-      homeCare: ['Apply an ice pack for 20 minutes in the first 48 hours to reduce inflammation.', 'After 48 hours switch to warm compress or hot water bottle.', 'Gentle stretching and light walking to improve blood flow.', 'Rest the affected muscles — avoid strenuous activity for 24–48 hours.', 'Stay well-hydrated (at least 2.5–3 L water/day) to flush lactic acid.'],
-      otcMedicines: ['Ibuprofen 400mg or Diclofenac Gel (topical) for pain and swelling.', 'Paracetamol 650mg TDS if NSAIDs are contraindicated.', 'Electrolyte ORS sachets to replenish sodium and potassium lost in sweat.'],
-      redFlags: ['Dark brown or tea-coloured urine (possible rhabdomyolysis — muscle breakdown).', 'Swelling, redness, or hardness in a single limb (possible DVT or compartment syndrome).', 'Muscle weakness persisting beyond 72 hours without improvement.', 'Pain after a fall or impact — may indicate fracture.'],
-    },
-    hi: {
-      summary: 'Vyayam ke baad badan dard ya muscle dard aam taur par lactic acid jama hone aur muscle fiber ki micro-tearing se hota hai.',
-      homeCare: ['Pehle 48 ghante mein barf ka thanda sekhna karein.', '48 ghante ke baad garm sekhna ya hot water bottle lagaayein.', 'Halki stretching karein aur thodi der walk karein.', 'Prachur matra mein paani piyein aur araam karein.'],
-      otcMedicines: ['Dard ke liye Ibuprofen 400mg khane ke baad lein.', 'Sujan wali jagah par Diclofenac gel lagaayein.', 'ORS sachets se electrolytes bhari karein.'],
-      redFlags: ['Peshab ka rang bahut gehra ya bhoora hona (rhabdomyolysis ka sanket).', 'Kisi ek taraf haath ya pair mein sujan aur laalapan.', 'Gira ya chot laga ho toh — haddi tooti ho sakti hai.'],
-    },
-    kn: {
-      summary: 'Vyayamada nantara shareeradi novu (myalgia) samanyavagi lactic acid sanchayadinda mattu snaayu tuntu bageyuvudrindhinda baruttade.',
-      homeCare: ['Modala 48 gandeyalli thampa ice patti idi.', '48 gandeyada nantara bisi neerina kamsana idi.', 'Haluvadaha stretching mattu nadige blood sanchalana baruttade.', 'Sariyaagi neeru kudiyiri mattu vishranti thegedukolli.'],
-      otcMedicines: ['Nougige Ibuprofen 400mg ootada nantara thegedukolli.', 'Suji tholada mele Diclofenac gel lepisi.', 'ORS sachets vitamins tumbalu kurisi.'],
-      redFlags: ['Mootravannu gadada neeru bediya banna iddare — rhabdomyolysis sandarbha.', 'Ondu kaalu athava kaiyalli bapu baruvudu.', 'Bhidisi aalladare — mugiyada novu anumaanikari.'],
-    },
-  },
-  back_pain: {
-    en: {
-      summary: 'Back pain is one of the most common musculoskeletal complaints — typically caused by poor posture, muscle strain, disc issues, or prolonged sitting.',
-      homeCare: ['Apply warm compress or heating pad to the painful area for 15–20 minutes.', 'Avoid bed rest for more than 1–2 days — gentle movement speeds recovery.', 'Practice correct sitting posture with lumbar support.', 'Sleep on a firm mattress in the foetal position with a pillow between knees.'],
-      otcMedicines: ['Ibuprofen 400mg or Diclofenac Sodium 50mg after food.', 'Topical Diclofenac or Volini gel for localised back muscle spasm.', 'Muscle relaxant (Cyclobenzaprine/Mephenesin) if prescribed by a doctor.'],
-      redFlags: ['Numbness or tingling radiating down one or both legs (sciatica).', 'Loss of bladder or bowel control (cauda equina syndrome — emergency).', 'Back pain following a fall or accident.', 'Constant night pain not relieved by any position.'],
-    },
-    hi: {
-      summary: 'Kamar dard zyaadatar galat baith-chaal, muscle khichain, ya disc ki samasya se hota hai.',
-      homeCare: ['Dard wali jagah par garm sekhna ya hot water bottle lagaayein.', 'Lamba araam na karein — halka chalein-phirein.', 'Seedha baith kar kaam karein aur kamar ko support dein.', 'Firm gadde par lete aur ghutne ke beech takiya rakhe.'],
-      otcMedicines: ['Dard ke liye Ibuprofen 400mg ya Diclofenac 50mg lein.', 'Sujan ke liye Volini ya Diclofenac gel lagaayein.'],
-      redFlags: ['Pair mein sunn ya jhanjhanahat (sciatica).', 'Peshab ya potty rok na pana — turant doctor ke paas jaayein.', 'Girne ya chot ke baad kamar dard.'],
-    },
-    kn: {
-      summary: 'Bele novu belaganasana galat aasana, snaayu eereda yaa disc samasyerindhinda baruttade.',
-      homeCare: ['Nouvina jagake bisi neerina patti idi.', 'Hecchinasthu malagirabeda — swalpa nadeyiri.', 'Sari aasanada jothe karche madi.'],
-      otcMedicines: ['Ibuprofen 400mg ootada nantara thegedukolli.', 'Sthaneeya nougige Diclofenac gel lepisi.'],
-      redFlags: ['Kaalu mele ede/jinjani sandarbhada novu (sciatica).', 'Mootra-mala niyantrana thappuvudu — turant doctoranna kano.', 'Biddu nogidu bele novu.'],
-    },
-  },
-  fatigue: {
-    en: {
-      summary: 'Fatigue and weakness can stem from poor sleep, dehydration, anaemia, nutritional deficiencies, or underlying infections.',
-      homeCare: ['Ensure 7–8 hours of uninterrupted sleep each night.', 'Eat iron-rich foods: leafy greens, lentils, eggs, and fortified cereals.', 'Limit caffeine and alcohol which worsen fatigue cycles.', 'Short 10–15 minute walks improve circulation and energy levels.'],
-      otcMedicines: ['Iron + Folic Acid supplement if anaemia suspected (after blood test).', 'Vitamin B12 supplement if diet is primarily vegetarian.', 'Electrolyte ORS to rehydrate if fatigue follows excessive sweating or illness.'],
-      redFlags: ['Extreme fatigue with shortness of breath and chest pain (cardiac rule-out needed).', 'Fatigue with unexplained weight loss and night sweats (TB screening advised).', 'Pale conjunctiva, yellowing of skin or eyes (severe anaemia or liver issue).'],
-    },
-    hi: {
-      summary: 'Thakan neend ki kami, paani ki kami, khoon ki kami (anaemia) ya kisi bimari ki wajah se ho sakti hai.',
-      homeCare: ['Roz 7-8 ghante ki neend lein.', 'Paalak, daal, ande aur iron-rich khana khayein.', 'Chai-coffee kam karein.', 'Roz halki walk karein.'],
-      otcMedicines: ['Anaemia ke liye Iron + Folic acid tablet (doctor ki salaah se).', 'Vegetarian khane walo ke liye B12 supplement.'],
-      redFlags: ['Thakan ke saath saans phoolna aur seene mein dard.', 'Thakan ke saath wajan ka ghatna aur raat ko paseeena aana (TB check karein).', 'Aankhon ya chehre ka peela padna.'],
-    },
-    kn: {
-      summary: 'Nidde kotta, neeru kotta athava khoon kotta (anaemia) yinda thakate baruttade.',
-      homeCare: ['Prathi dina 7-8 gandeyalli nidde madi.', 'Palakya-soppugalu, bele, munna, iron-tumbida aahara tevisi.', 'Roz halaviha nadeyiri.'],
-      otcMedicines: ['Anaemia sandarbhadalli Iron + Folic Acid (vaidyarinda soochita).', 'Shakahari aahara thegedavaralli B12 supplement.'],
-      redFlags: ['Thakate jothe usirataadukke thondare mathu edeyalli novu.', 'Thakate jothe tookadikeradi thoolu (TB screening). ', 'Kannu banna athava chamari-paduva (anaemia athava yakrut samasye).'],
-    },
-  },
-  cold: {
-    en: {
-      summary: 'Common cold (viral rhinitis) is caused by rhinovirus infection causing runny nose, sneezing, mild fever, and sore throat.',
-      homeCare: ['Steam inhalation with eucalyptus drops 2–3 times daily.', 'Warm saline gargles (half teaspoon salt in warm water) 3 times/day.', 'Stay warm and avoid cold drinks or ice.', 'Honey and ginger tea with black pepper soothes throat irritation.'],
-      otcMedicines: ['Cetirizine 10mg at bedtime for runny nose.', 'Paracetamol 650mg if mild fever is present.', 'Saline nasal spray 2 puffs each nostril BD.'],
-      redFlags: ['High fever >102°F persisting beyond 48 hours.', 'Thick green or blood-stained nasal discharge (possible sinusitis).', 'Severe throat pain making it impossible to swallow saliva.'],
-    },
-    hi: {
-      summary: 'Sardi-zukhaam virus se hota hai jisme naak bahna, chheenk, halka bukhar aur gale mein dard hota hai.',
-      homeCare: ['Eucalyptus wali bhaap lein.', 'Naman paani mein namak daal kar garara karein.', 'Garm pani mein adrak-shehad ka kadha piyein.', 'Thanda paani se bachein.'],
-      otcMedicines: ['Naak bahne ke liye Cetirizine 10mg raat ko.', 'Halke bukhar ke liye Paracetamol 650mg.', 'Saline nasal spray.'],
-      redFlags: ['102°F se zyada bukhar 48 ghante tak rehna.', 'Naak se haraa ya khoon wala pani aana.', 'Itna dard ki thook bhi na niga sakein.'],
-    },
-    kn: {
-      summary: 'Negaladha sheetala (viral rhinitis) rhinovirus sankramanadinda baruttade — muggu sorruvudu, seethe, swalpa jwara.',
-      homeCare: ['Eucalyptus teLinipinda aavi thegedukolli.', 'Bisi mara neeralli uppu haki garara madi.', 'Shunthiya kashaaya kudiyiri.'],
-      otcMedicines: ['Muggu sorruvudakke Cetirizine 10mg rathri.', 'Jwarakke Paracetamol 650mg.'],
-      redFlags: ['102°F meeridaru 48 gandeyalli jwara.', 'Muggininda hasiru raktha baruvudu.', 'Neru nungalu ashaktavaaguvudu.'],
-    },
-  },
-  injury: {
-    en: {
-      summary: 'Minor injuries including cuts, bruises, sprains, and bumps can often be managed at home with appropriate first-aid.',
-      homeCare: ['RICE method for sprains: Rest, Ice (20 min on/off), Compression (bandage), Elevation above heart level.', 'Clean cuts with running water and antiseptic, then apply a sterile dressing.', 'Do NOT apply toothpaste, soil, or home remedies to open wounds.'],
-      otcMedicines: ['Betadine/Povidone iodine solution for wound cleaning.', 'Paracetamol 650mg for pain relief.', 'Topical antiseptic cream (Neosporin/Soframycin) for minor cuts.'],
-      redFlags: ['Deep cuts that won\'t stop bleeding after 15 minutes of firm pressure.', 'Visible bone or white tissue in a wound (needs suturing/emergency).', 'Redness, warmth, and pus from a wound 2+ days old (infection).', 'Head injury with loss of consciousness, vomiting, or blurred vision.'],
-    },
-    hi: {
-      summary: 'Chhoti chot, mochi aur ghav ko ghar par prathamik upchar se theek kiya ja sakta hai.',
-      homeCare: ['Mochi ke liye RICE: Araam, Barf, Paatti, Ooncha rakhein.', 'Ghav ko saaf paani se dhoye aur antiseptic lagaayein.', 'Ghav par dahi, mitti ya kuch aur na lagaayein.'],
-      otcMedicines: ['Betadine solution se ghav saaf karein.', 'Dard ke liye Paracetamol 650mg.', 'Chhoti khuroch ke liye Soframycin cream.'],
-      redFlags: ['15 minute ke baad bhi khoon na rukna.', 'Ghav mein pus ya laalapan 2 din ke baad.', 'Sar ki chot ke baad ulti ya ankhon mein dhundla dekhna.'],
-    },
-    kn: {
-      summary: 'Sanna nogita, nattu, morpata, kai-kaalidakke maneyallu prathamika chikitse madabahudu.',
-      homeCare: ['Morpatakke RICE: Vishranti, Thampa, Baindhu, Ettari.', 'Nogivina thovala saaf neeralli thoyi antiseptic hachi dressing haki.', 'Hoppala mele halla, dhuli hakabeda.'],
-      otcMedicines: ['Betadine solution dinda nogivina thovala thoyi.', 'Nougige Paracetamol 650mg.'],
-      redFlags: ['15 nimishadalli raktha niludilla iddare.', 'Hoppala mele kuddu kaanu baruvudu (surgery beku).', 'Nogivina thovala kempagi, bisi aagi karu baruvudu.'],
-    },
-  },
-  bp: {
-    en: {
-      summary: 'High blood pressure (hypertension) is usually asymptomatic but can cause headache, blurred vision, or palpitations. It needs regular monitoring.',
-      homeCare: ['Reduce salt intake to less than 5g (1 teaspoon) per day.', 'Practice 30 minutes of moderate walking daily.', 'Avoid alcohol, tobacco, and high-stress situations.', 'Monitor BP at home twice daily at the same times.', 'Follow DASH diet: fruits, vegetables, whole grains, low-fat dairy.'],
-      otcMedicines: ['BP medications must only be taken as prescribed by your doctor — never self-medicate.', 'Consult your doctor if readings consistently exceed 140/90 mmHg.'],
-      redFlags: ['Sudden severe headache with vision changes — hypertensive emergency.', 'BP reading >180/120 mmHg (hypertensive crisis — go to ER).', 'Chest pain or shortness of breath with elevated BP.'],
-    },
-    hi: {
-      summary: 'Zyada blood pressure (hypertension) mein sar dard, dhundhla dekhna ya dil ki dharkan tez ho sakti hai.',
-      homeCare: ['Namak kam karein (1 chamach se kam roz).', 'Roz 30 minute walk karein.', 'Sharab, tambaaku aur stress se bachein.', 'Roz ghar par BP naapein.'],
-      otcMedicines: ['BP ki dawa sirf doctor ke prescription par lein.', 'Agar reading 140/90 se zyada ho toh doctor se milein.'],
-      redFlags: ['Achanak tez sar dard aur aankhon mein andhera.', 'BP 180/120 se zyada — turant emergency mein jaayein.', 'Seene mein dard aur saans phoolna.'],
-    },
-    kn: {
-      summary: 'Uncca rakta-chhapa (hypertension) sadhaaranavaagi lakshana thorisuva udilla, aadare tale novu athava hridaya badukeyu sambhaviste.',
-      homeCare: ['Uppu dina 1 chamach gintha kamma maadi.', 'Roz 30 nimisha nadeyiri.', 'Madya, tambakhu beedibidi.'],
-      otcMedicines: ['Rakta-chhapada aushadha kevala vaidyarinda aadeshisida reeti thegedukolli.'],
-      redFlags: ['Achanakkagi theevra tale novu + drushti thondare.', 'BP 180/120 meere iddare — emergency.', 'Edeyalli novu + usiradalu thondare.'],
-    },
-  },
-  diabetes: {
-    en: {
-      summary: 'Diabetes symptoms include increased thirst, frequent urination, blurred vision, slow wound healing, and tingling in hands/feet.',
-      homeCare: ['Follow a low glycaemic index diet: whole grains, legumes, non-starchy vegetables, avoid sugar and refined carbs.', 'Monitor blood glucose before and after meals using a glucometer.', 'Exercise for 30–45 minutes daily to improve insulin sensitivity.', 'Never skip medications or insulin doses.'],
-      otcMedicines: ['Blood glucose monitoring is essential — get a glucometer.', 'Consult your doctor for HbA1c testing every 3 months.'],
-      redFlags: ['Blood sugar <70 mg/dL (hypoglycaemia): give 15g sugar immediately (glucose tab, juice).', 'Blood sugar >300 mg/dL with vomiting or confusion (DKA risk — go to ER).', 'Non-healing wound, blackening of foot skin (diabetic foot emergency).'],
-    },
-    hi: {
-      summary: 'Diabetes mein zyada pyaas, baar baar peshab, aankhon mein dhundlaahat, aur haath-pair mein jhanjhanahat hoti hai.',
-      homeCare: ['Chini, maida aur mithaai bilkul band karein.', 'Khana khaane ke pehle aur baad mein blood sugar naapein.', 'Roz 30-45 minute walk karein.'],
-      otcMedicines: ['Glucometer se roz blood sugar check karein.', 'Har 3 mahine mein HbA1c test karwaayein.'],
-      redFlags: ['Blood sugar 70 se neeche — turant 15g sugar dein (juice, mishri).', 'Blood sugar 300 se zyada + ulti ya confusion — ER mein jaayein.', 'Ghav ka na bharna ya pair mein kaalaapan.'],
-    },
-    kn: {
-      summary: 'Madhumehada lakshana: hecchinasthu neerina badike, aadaadha mootravaguvudu, kannu mandu kaanuvudu, kai kaalu jhanjana.',
-      homeCare: ['Sakkare, maida, mishti thurisibidi.', 'Oota munna mattu nantara blood glucose check maadi.', 'Roz 30-45 nimisha vyayama madi.'],
-      otcMedicines: ['Roz glucometer dinda blood sugar check maadi.', 'Prathi 3 tingaligondu HbA1c test maadi.'],
-      redFlags: ['Blood sugar 70 kkintha kamma iddare — glucosindu adhika kodalavanu (juice, sakkare).', 'Blood sugar 300 kkintha hecca + vamana/gatibhrama — ER ge hogi.', 'Nogivina thovala muyuta iddare athava kaalu kalmaguvaruvudu.'],
-    },
-  },
-  skin: {
-    en: {
-      summary: 'Skin problems like rashes, acne, eczema, or fungal infections are very common and most respond well to topical treatment.',
-      homeCare: ['Keep the affected area clean and dry.', 'Avoid scratching — it spreads infection and worsens inflammation.', 'Wear loose, breathable cotton clothing over affected areas.', 'Avoid applying cosmetics, perfumes, or irritating agents on the rash.'],
-      otcMedicines: ['Calamine lotion for itching and mild rashes.', 'Clotrimazole 1% cream for fungal/ringworm infections (apply BD for 2 weeks).', 'Hydrocortisone 1% cream for contact dermatitis (short-term use only).', 'Benzoyl peroxide 2.5% gel for acne.'],
-      redFlags: ['Rapidly spreading rash with fever and blistering (possible Stevens-Johnson or severe drug reaction).', 'Rash with joint pain, butterfly pattern on face (lupus screening advised).', 'Open wounds or ulcers that are not healing within 2 weeks.'],
-    },
-    hi: {
-      summary: 'Daane, khujli, eczema ya fungal infection aam hain aur zyaadatar topical cream se theek ho jaate hain.',
-      homeCare: ['Prabhavit jagah ko saaf aur sukha rakhein.', 'Khujlaaiye mat — infection failta hai.', 'Dheele kapde pehnein.'],
-      otcMedicines: ['Khujli ke liye Calamine lotion.', 'Fungal infection ke liye Clotrimazole cream 2 hafte tak.', 'Contact allergy ke liye Hydrocortisone 1% cream (thodi der ke liye).'],
-      redFlags: ['Tezi se failte daane aur bukhar ke saath chhaale.', 'Daane + jodo mein dard + chehra laal (lupus screening).', '2 hafte mein ghav na bharna.'],
-    },
-    kn: {
-      summary: 'Tholi samasyegalu (daddu, khujli, eczema, fungal) samanyavagivu mattu topical cream dinda theeguttave.',
-      homeCare: ['Bayaladanu saaf mattu olu maadi.', 'Thikkaribeda — sankramana haraguttade.', 'Hathi battagalanu dharisi.'],
-      otcMedicines: ['Khujlige Calamine lotion.', 'Fungal sankramanakke Clotrimazole cream 2 varavaraige.'],
-      redFlags: ['Jwarada jothe vegada tholi daddu mathu gaaligala (severe drug reaction).', 'Tholi daddu + sandhi novu + mukhadalli kempu (lupus).', '2 varavaraige hepadilla hoppala.'],
-    },
-  },
-  menstruation: {
-    en: {
-      summary: 'Menstrual cramps (dysmenorrhea) are caused by uterine contractions driven by prostaglandins. Mild-to-moderate cramping is normal during the first 1–2 days of your period.',
-      homeCare: [
-        'Apply a heating pad or warm water bottle to your lower abdomen for 15–20 minutes.',
-        'Gentle yoga stretches (child\'s pose, cat-cow) relieve pelvic tension.',
-        'Stay hydrated — dehydration worsens cramping.',
-        'Avoid caffeine and salty foods which cause bloating and worsen cramps.',
-        'Light walking or low-intensity exercise reduces prostaglandin levels naturally.',
-      ],
-      otcMedicines: [
-        'Ibuprofen 400mg every 6–8 hours with food (most effective — anti-prostaglandin).',
-        'Mefenamic acid 500mg TDS for 3 days if cramps are severe (take from day 1).',
-        'Paracetamol 650mg if Ibuprofen is not tolerated.',
-        'Buscopan (hyoscine) for spasmodic cramps and abdominal bloating.',
-      ],
-      redFlags: [
-        'Severe cramping unresponsive to NSAIDs lasting more than 3 days (possible endometriosis).',
-        'Heavy bleeding soaking more than 1 pad per hour for 2 consecutive hours.',
-        'Fever above 101°F with pelvic pain (possible pelvic infection — seek emergency care).',
-        'Pain during intercourse or between periods — gynaecology review needed.',
-      ],
-    },
-    hi: {
-      summary: 'Masik dharm (period) ke dard ko dysmenorrhea kehte hain. Yeh uterus mein prostaglandin ke karan hone wale sankuchan se hota hai. Pehle 1–2 din mein halka dard normal hai.',
-      homeCare: [
-        'Pait ke nichle hisse par warm water bottle ya heating pad 20 minute rakhein.',
-        'Hafif yoga — child\'s pose aur cat-cow stretch se dard mein rahat milti hai.',
-        'Khub paani piyein — dehyadration se dard barhta hai.',
-        'Chai, coffee aur namkeen khane se bachein.',
-        'Halki walk karo — prostaglandin ka level ghata deti hai.',
-      ],
-      otcMedicines: [
-        'Ibuprofen 400mg khana khake 6–8 ghante mein (sabse asar-dar).',
-        'Mefenamic acid 500mg teen baar 3 din tak (zyada dard ke liye).',
-        'Paracetamol 650mg agar Ibuprofen na le sakein.',
-        'Buscopan spasm aur pet phoolapan ke liye.',
-      ],
-      redFlags: [
-        'Teen din se zyada agar dawa kaam na kare (endometriosis possible).',
-        'Zyada bleeding — 2 ghante mein ek se zyada pad bhijana.',
-        'Pelvic dard ke saath bukhar — turant doctor ke paas jaayein.',
-        'Sambhog ke dauran ya beech mein dard — gynaecology check karwaayein.',
-      ],
-    },
-    kn: {
-      summary: 'Masika dharma (period) novu (dysmenorrhea) uterus sankochanadinda aguttade. Modala 1–2 dinadalli swalpa novu samanyavaagide.',
-      homeCare: [
-        'Kelage hotte mele bisi neeru bottle ittukoli 20 nimisha.',
-        'Swalpa yoga — child\'s pose, cat-cow novu kommu maaduttade.',
-        'Dhaaralavagi neeru kudiyiri — dehydration novu hechisuttade.',
-        'Coffee, chai mattu uppu adike adige beda.',
-        'Nidhanavagi nadeyiri — prostaglandin kammi aguttade.',
-      ],
-      otcMedicines: [
-        'Ibuprofen 400mg oota aadag 6–8 gandege (anukula).',
-        'Mefenamic acid 500mg muru saari 3 dinagalige.',
-        'Paracetamol 650mg Ibuprofen saadhya illa andre.',
-        'Buscopan spasm mattu ubbara ge.',
-      ],
-      redFlags: [
-        '3 dinagaliginta hechhu dawa kaela madidare (endometriosis).',
-        '2 gandeyalli ondakkintha hechhu pad thitta aguttidare.',
-        'Pelvic novu jothe jwara — turane hospital ge hogi.',
-        'Sambhogada samaye novu — gynaecology nodisi.',
-      ],
-    },
-  },
-};
-
 const STATUTORY_DISCLAIMER =
   '⚠️ MANDATORY MEDICAL DISCLAIMER: This assistant is an AI clinical support tool and does not provide an official medical diagnosis. Please consult a licensed physician or visit an emergency facility if you experience severe symptoms.';
 
-function resolveConditionFromQuery(text) {
-  const lower = String(text || '').toLowerCase();
+/**
+ * High-Precision Multi-Symptom Clinical NLP Analysis & Synthesis
+ */
+function analyzeClinicalQuery(rawText, langKey) {
+  const text = String(rawText || '').toLowerCase();
 
-  // Dengue — highest priority (specific)
-  if (lower.includes('dengue') || lower.includes('platelet')) return 'dengue';
+  // 1. COMPOUND: Migraine + Stomach / Nausea / Vomiting (Abdominal Migraine / Gastric Stasis)
+  const hasHeadacheMigraine = text.includes('migraine') || text.includes('headache') || text.includes('sar dard') || text.includes('tale novu');
+  const hasStomachGI = text.includes('stomach') || text.includes('pet') || text.includes('hotte') || text.includes('nausea') || text.includes('vomit') || text.includes('ulti') || text.includes('gut');
+  const hasMenstruation = text.includes('menstruat') || text.includes('period') || text.includes('periods') || text.includes('masik') || text.includes('dysmenorrhea') || text.includes('menses');
 
-  // Muscle / body pain (workout, gym, exercise, myalgia)
+  if (hasHeadacheMigraine && hasStomachGI) {
+    return {
+      condition: 'migraine_gastric',
+      title: 'Migraine with Gastric Stasis & Abdominal Discomfort',
+      conversational: {
+        en: `I hear you. Experiencing stomach ache and nausea alongside a migraine is very distressing, but medically well-recognized. During a migraine episode, neurochemical surges (particularly serotonin and dopamine) stimulate the vagus nerve and slow down your digestive tract — a condition known as migraine-associated gastroparesis or abdominal migraine. Here is a targeted plan to calm both your head and stomach simultaneously.`,
+        hi: `Migraine ke dauran pet dard, machli ya ulti aana aam baat hai. Migraine ke doran hamare sharir ke nerves aur brain chemicals pet ki aanton ki harkat ko dheema kar dete hain jise gastric stasis kehte hain. Sar dard aur pet dard dono ko ek saath rahat paane ke liye yeh kadam uthayein.`,
+        kn: `Migraine bandaga hotte novu mattu vamana baruvudu samanya. Migraine nervous system mele prabhav bisi jeernangavannu nidhana maaduttade. Tale mattu hotte novu eradannu kammi maadalu ee kramagalannu anukarisiri.`
+      },
+      homeCare: [
+        'Rest in a completely dark, quiet room away from screens, loud noises, and strong food odors.',
+        'Apply an ice pack to your temples or back of neck while placing a lukewarm compress on your upper abdomen.',
+        'Sip cold ginger tea, electrolyte water, or peppermint water slowly in small mouthfuls rather than chugging.',
+        'Avoid solid, spicy, greasy, or acidic foods until the acute gastric cramping settles down.'
+      ],
+      otcMedicines: [
+        'Paracetamol 650mg is gentler on an irritated stomach than NSAIDs (take with a light cracker or toast).',
+        'If anti-emetic is advised by your doctor: Domperidone 10mg or Ondansetron 4mg taken 15 minutes before analgesics aids drug absorption.',
+        'Antacids or gel (Magaldrate + Simethicone) can soothe burning epigastric distress.',
+        'CAUTION: Avoid taking high-dose Ibuprofen or Aspirin on an empty or severely upset stomach.'
+      ],
+      redFlags: [
+        'Sudden explosive "thunderclap" headache reaching maximum intensity in seconds.',
+        'Persistent projectile vomiting making it impossible to retain any fluids for >12 hours.',
+        'Stiff neck (inability to touch chin to chest) accompanied by fever or confusion.',
+        'Visual disturbances, speech slurring, or weakness on one side of your body.'
+      ],
+      followUps: [
+        'Can dehydration trigger both migraine and stomach ache?',
+        'Which medicine works fastest for nausea with headache?',
+        'Should I try to eat anything or fast until it passes?',
+        'When does a migraine require emergency ER care?'
+      ]
+    };
+  }
+
+  // 2. Menstruation / Dysmenorrhea
+  if (hasMenstruation || (text.includes('cramp') && (text.includes('pelvic') || text.includes('uterus') || text.includes('lower belly') || text.includes('time of month')))) {
+    return {
+      condition: 'menstruation',
+      title: 'Primary Dysmenorrhea (Menstrual Cramps & Pelvic Pain)',
+      conversational: {
+        en: `I understand you're dealing with menstrual stomach pain and cramping. Menstrual cramps occur when prostaglandins trigger uterine smooth-muscle contractions to shed the lining. These contractions can restrict blood flow and radiate discomfort into your lower abdomen, lower back, and thighs. Here are evidence-backed ways to soothe the cramps.`,
+        hi: `Masik dharm (periods) ke dauran pet ke nichle hisse mein dard hona ek aam takleef hai. Yeh sharir mein prostaglandin chemical ke barhne se hota hai jo uterus mein sankuchan paida karta hai. Is dard se jaldi rahat paane ke asardaar tareeqe yeh hain.`,
+        kn: `Periods samayadalli hotte kelabhagada novu prostaglandins hecchaguvudinda aguttade. Idu uterus sankochanavannu hecchisi novannu kalisuttade. Ee novannu thagguvisalu prabandha kramagalu illive.`
+      },
+      homeCare: [
+        'Apply a heating pad or hot water bottle to your lower abdomen and pelvic area for 20 minutes (heat is clinically as effective as mild analgesics).',
+        'Gentle pelvic yoga: child\'s pose, reclining bound angle, and cat-cow stretches release pelvic floor tension.',
+        'Stay thoroughly hydrated with warm chamomile tea or warm water — dehydration amplifies muscular cramping.',
+        'Avoid excess sodium, caffeine, and carbonated beverages which exacerbate pelvic bloating.'
+      ],
+      otcMedicines: [
+        'Ibuprofen 400mg taken with food every 6–8 hours (NSAIDs directly suppress prostaglandin production).',
+        'Mefenamic Acid 500mg TDS for up to 3 days if prescribed for severe dysmenorrhea.',
+        'Buscopan (Hyoscine butylbromide 10mg) relieves spasmodic smooth-muscle abdominal cramps.',
+        'Paracetamol 650mg is a safe alternative if you have NSAID sensitivity or gastritis.'
+      ],
+      redFlags: [
+        'Unusually severe pelvic pain unresponsive to NSAIDs lasting more than 72 hours (endometriosis or fibroid evaluation).',
+        'Heavy menstrual bleeding soaking through one or more sanitary pads/tampons every hour for 2+ consecutive hours.',
+        'Fever above 101°F with foul-smelling vaginal discharge or severe pelvic tenderness.',
+        'Severe sudden dizziness, pallor, or fainting spells.'
+      ],
+      followUps: [
+        'Is Ibuprofen or Paracetamol better for menstrual cramps?',
+        'Does heat therapy really work as well as medicine?',
+        'Why does caffeine make period pain worse?',
+        'How can I tell the difference between normal cramps and endometriosis?'
+      ]
+    };
+  }
+
+  // 3. Body Pain / Muscle Soreness after Exercise / Gym / Workout (DOMS)
   if (
-    lower.includes('muscle') || lower.includes('body pain') || lower.includes('badan dard') ||
-    lower.includes('badan mein dard') || lower.includes('workout') || lower.includes('gym') ||
-    lower.includes('exercise') || lower.includes('myalgia') || lower.includes('mai novu') ||
-    lower.includes('angada novu') || lower.includes('pain in my body') || lower.includes('aches')
-  ) return 'muscle_pain';
+    (text.includes('workout') || text.includes('gym') || text.includes('exercise') || text.includes('training') || text.includes('lifting')) ||
+    (text.includes('body pain') || text.includes('badan dard') || text.includes('muscle pain') || text.includes('myalgia') || text.includes('soreness'))
+  ) {
+    return {
+      condition: 'muscle_pain',
+      title: 'Delayed Onset Muscle Soreness (DOMS) & Post-Exertion Myalgia',
+      conversational: {
+        en: `I understand you're feeling significant body and muscle soreness after your workout. This is typically Delayed Onset Muscle Soreness (DOMS), caused by micro-tears in muscle fibres followed by a natural localized inflammatory repair process. It peaks within 24 to 48 hours and is a normal part of muscle adaptation. Here is how to speed up your recovery.`,
+        hi: `Workout ya mehnat ke baad badan dard hona aam taur par DOMS (muscle soreness) kehlata hai. Kasrat ke dauran muscle fibres mein microscopic khinchav aata hai jise sharir repair karta hai. Is thakan aur dard ko jaldi theek karne ke liye yeh steps lein.`,
+        kn: `Exercise athava kelsa aada mele deha novu baruvudu DOMS sanketavagide. Snayugalalli aguva micro-tears idakke kaarana. Snayu balavadagalu idu sahakari. Vegavagi gunamukhavagalu ee kramagalannu maadi.`
+      },
+      homeCare: [
+        'Active recovery: light 15-minute walking, easy cycling, or gentle mobility movements to flush out metabolic waste.',
+        'Contrast water therapy: alternate warm shower (2 mins) and cool water (30 secs) to stimulate muscular circulation.',
+        'Hydrate aggressively with electrolytes (ORS, coconut water, sodium/potassium fluids) to prevent muscle cramping.',
+        'Eat adequate protein (eggs, lentils, paneer, tofu) and antioxidant-rich foods to accelerate tissue repair.'
+      ],
+      otcMedicines: [
+        'Paracetamol 650mg after meals for systemic aching (preferred over heavy NSAIDs for muscle protein synthesis).',
+        'Topical pain-relief gel (Diclofenac, Methyl Salicylate, or Menthol gel) applied directly to tight muscle groups.',
+        'Magnesium glycinate supplement (200-300mg) at night can aid neuromuscular relaxation and sleep.',
+        'Avoid taking daily high-dose oral NSAIDs routinely after exercise as it can hinder muscle adaptation.'
+      ],
+      redFlags: [
+        'Tea-colored or dark brownish urine (CRITICAL: signs of rhabdomyolysis — seek emergency care immediately).',
+        'Extreme localized muscle swelling with tense, rock-hard firmness (compartment syndrome risk).',
+        'Severe sharp, tearing pain accompanied by an audible "pop" or inability to move the joint.',
+        'Inability to bear any weight on the limb after 24 hours.'
+      ],
+      followUps: [
+        'Should I workout while I still have body soreness?',
+        'Does stretching help sore muscles recover faster?',
+        'What is rhabdomyolysis and how do I know if I have it?',
+        'How much protein and water do I need for recovery?'
+      ]
+    };
+  }
 
-  // Back pain
+  // 4. Chest Pain / Cardiac / Breathlessness (Urgent Triage)
   if (
-    lower.includes('back pain') || lower.includes('kamar dard') || lower.includes('kamar') ||
-    lower.includes('bele novu') || lower.includes('spine') || lower.includes('lower back')
-  ) return 'back_pain';
+    text.includes('chest pain') || text.includes('chhati mein dard') || text.includes('ede novu') ||
+    (text.includes('chest') && (text.includes('tight') || text.includes('heavy') || text.includes('pressure') || text.includes('burn')))
+  ) {
+    return {
+      condition: 'chest_pain',
+      title: 'Chest Discomfort & Cardiopulmonary Clinical Triage',
+      conversational: {
+        en: `I am prioritizing your query because chest discomfort requires careful clinical attention. While chest pain can arise from muscular strain, anxiety, or acid reflux (GERD), it is paramount to first rule out cardiovascular issues. Please assess your symptoms immediately against the red flags below.`,
+        hi: `Chhati mein dard ko hamesha gambhirta se lena chahiye. Yeh acidity, muscle strain ya dil ki takleef se juda ho sakta hai. Agar dard tez hai ya baayein haath mein jaa raha hai, toh bina deri kiye turant hospital jaayein.`,
+        kn: `Edeyalli novu bandaga theevra gamanavittu nodabeku. Acidity athava snayu novagiddaru, hrudayada samasye illavendu thilisabeku. Theevra noviddare thakshana hospital ge hogi.`
+      },
+      homeCare: [
+        'Stop all physical exertion immediately. Sit upright in a comfortable, supportive chair or bed.',
+        'Loosen all tight clothing around your neck, chest, and waist.',
+        'Practice slow, steady diaphragmatic breathing through your nose to reduce anxiety-induced tachypnoea.',
+        'If pain is accompanied by sour burps or burning after meals, sit upright — never lie flat.'
+      ],
+      otcMedicines: [
+        'If you have a known history of GERD/heartburn and pain is a burning sensation: take an antacid liquid (Gelusil / Digene).',
+        'DO NOT take random painkillers if heart issues cannot be excluded.',
+        'If prescribed Aspirin for suspected cardiac emergency by emergency dispatch, follow their immediate telephone guidance.'
+      ],
+      redFlags: [
+        'Crushing, squeezing, or heavy chest pressure feeling like an elephant sitting on your chest.',
+        'Pain radiating to your left arm, jaw, neck, back, or upper stomach.',
+        'Chest pain accompanied by cold sweats, shortness of breath, nausea, or dizziness.',
+        'CALL EMERGENCY SERVICES (108 / 112 in India, 911 in US) IMMEDIATELY if any of these occur.'
+      ],
+      followUps: [
+        'How can I differentiate between acidity heartburn and a heart attack?',
+        'What should I do while waiting for an ambulance?',
+        'Can anxiety or a panic attack cause sharp chest pain?',
+        'Why does sitting upright help chest discomfort?'
+      ]
+    };
+  }
 
-  // Fatigue / weakness
-  if (
-    lower.includes('fatigue') || lower.includes('tired') || lower.includes('weakness') ||
-    lower.includes('thakan') || lower.includes('kamzori') || lower.includes('thakate') ||
-    lower.includes('weak') || lower.includes('no energy') || lower.includes('exhausted')
-  ) return 'fatigue';
+  // 5. Dengue / Arboviral / Low Platelets
+  if (text.includes('dengue') || text.includes('platelet') || (text.includes('fever') && (text.includes('eye') || text.includes('bone') || text.includes('rash')))) {
+    return {
+      condition: 'dengue',
+      title: 'Arboviral Syndrome & Dengue Fever Surveillance',
+      conversational: {
+        en: `Dengue is a mosquito-transmitted viral illness characterized by acute high fever, retro-orbital eye pain, severe joint and back pain ("breakbone fever"), and a potential drop in blood platelets. Managing your fluid intake is the cornerstone of clinical safety during the febrile and critical phases.`,
+        hi: `Dengue machhar ke kaatne se hone wala viral infection hai jisme tez bukhar, aankhon ke peeche dard aur jodon mein sakht dard hota hai. Is dauran khoon mein platelet kam hone ka jokhim rehta hai. Khoob paani aur ORS peena sabse zaroori hai.`,
+        kn: `Dengue solleyinda haraduva theevra viral jwara. Kannina hinde novu, sandhi novu mattu platelet kadime aguvudu idara lakshana. Shareerakke dhaaralavagi neeru mattu ORS thumba mukhyavagide.`
+      },
+      homeCare: [
+        'Intensive hydration protocol: Consume at least 3 to 4 liters of fluids daily (ORS, tender coconut water, diluted fruit juices, and clear broth).',
+        'Strict complete bed rest; avoid all physical exertion which depletes metabolic reserves.',
+        'Get a Complete Blood Count (CBC) test done every 24 to 48 hours to monitor haematocrit and platelet trajectory.',
+        'Use mosquito nets and repellents to prevent secondary transmission to family members.'
+      ],
+      otcMedicines: [
+        'Paracetamol 650mg every 6 to 8 hours for fever and headache (maximum 3g in 24 hours).',
+        'ABSOLUTELY CONTRAINDICATED: Do NOT take Aspirin, Ibuprofen, Diclofenac, or any NSAIDs — they impair platelet aggregation and cause severe internal bleeding.',
+        'Papaya leaf extract tablets may be taken as an adjunct, but they do NOT substitute medical hydration.'
+      ],
+      redFlags: [
+        'Bleeding manifestations: spontaneous nosebleeds, bleeding gums, blood in vomitus or black tarry stools.',
+        'Severe persistent abdominal pain with persistent vomiting (signs of plasma leakage).',
+        'Platelet count dropping rapidly below 50,000 /mcL or haematocrit rising sharply.',
+        'Cold, clammy extremities, rapid pulse, or sudden dizziness upon standing (dengue shock syndrome).'
+      ],
+      followUps: [
+        'Why are painkillers like Brufen and Aspirin strictly forbidden in dengue?',
+        'How often should I get my platelet count checked?',
+        'What foods help support platelet counts naturally?',
+        'When does the critical phase of dengue fever begin?'
+      ]
+    };
+  }
 
-  // Cold / rhinitis (before cough so "cold" is caught here)
-  if (
-    lower.includes('negaladha') || lower.includes('rhinitis') || lower.includes('mucus') ||
-    lower.includes('runny nose') || lower.includes('sneezing') || lower.includes('zukhaam')
-  ) return 'cold';
+  // 6. Fever (Febrile illness & Pyrexia)
+  if (text.includes('fever') || text.includes('bukhar') || text.includes('jwara') || text.includes('taap') || text.includes('temperature') || text.includes('chills')) {
+    return {
+      condition: 'fever',
+      title: 'Acute Febrile Syndrome & Pyrexia Care',
+      conversational: {
+        en: `A fever is your body's active physiological defense mechanism as the immune system fights off viral or bacterial pathogens. While elevated temperature can make you feel fatigued and achy, managing hydration and keeping body temperature safely regulated is the primary goal.`,
+        hi: `Bukhar sharir ki immune system ki ek ladayi hai jo viral ya bacterial infection ke khilaf hoti hai. Bukhar mein paani ki kami na hone dena aur aaram karna sabse zaroori kadam hai.`,
+        kn: `Jwara shareerada rogani rodhaka shakthiyu rogada viruddha horaduvag aguttade. Neeru kudiyuvudu mattu Paracetamol thegedukolluvudinda jwara iliyuttade.`
+      },
+      homeCare: [
+        'Aggressive oral hydration: drink plenty of clean water, ORS fluids, clear broths, and fresh lemon water.',
+        'Rest in a well-ventilated, comfortably temperate room; avoid bundling under heavy wool blankets which traps heat.',
+        'Tepid sponge bathing: wipe forehead, neck, armpits, and groin with lukewarm (not freezing) water if fever exceeds 101°F.',
+        'Eat light, easily digestible meals such as khichdi, porridge, soups, and steamed fruits.'
+      ],
+      otcMedicines: [
+        'Paracetamol 650mg every 6 to 8 hours with food for fever reduction and body ache relief (maximum 3g/24h).',
+        'Ensure you do not combine multiple medicines containing acetaminophen to prevent accidental hepatic overdose.',
+        'Avoid self-medicating with antibiotics without proper clinical blood tests.'
+      ],
+      redFlags: [
+        'Persistent high-grade fever (>102°F / 38.9°C) failing to reduce despite antipyretics after 48 to 72 hours.',
+        'Stiff neck, photophobia (extreme eye pain in light), or confusion and lethargy.',
+        'Difficulty breathing, persistent rapid breathing, or blue-tinged lips.',
+        'Development of a new non-blanching petechial purple skin rash.'
+      ],
+      followUps: [
+        'What is the safest way to bring down a high fever fast?',
+        'How often can I safely take Paracetamol 650mg?',
+        'Why should I avoid icy cold water when I have a fever?',
+        'When does a fever require emergency hospital admission?'
+      ]
+    };
+  }
 
-  // Cough / sore throat
-  if (
-    lower.includes('cough') || lower.includes('khansi') || lower.includes('kemmu') ||
-    lower.includes('cold') || lower.includes('sardi') || lower.includes('gale')
-  ) return 'cough';
+  // 6. Stomach / Gastritis / Acidity / Food Poisoning
+  if (text.includes('stomach') || text.includes('pet') || text.includes('hotte') || text.includes('diarrhea') || text.includes('dast') || text.includes('vomit') || text.includes('ulti') || text.includes('acidity') || text.includes('indigestion') || text.includes('gas')) {
+    return {
+      condition: 'stomach',
+      title: 'Acute Gastrointestinal Upset & Gastroenteritis',
+      conversational: {
+        en: `I hear that you're suffering from stomach discomfort and digestive distress. Whether this is acute food poisoning, viral gastroenteritis, or acid peptic reflux, your gastrointestinal mucosal lining is inflamed. Giving your stomach rest while replenishing fluids is key to prompt recovery.`,
+        hi: `Pet mein dard, ulti, dast ya gas ki takleef aam taur par infection ya khan-paan ki gadbadi se hoti hai. Is samay pet par zyada bojh na daalein aur sharir mein paani ki kami na hone dein.`,
+        kn: `Hotte novu, agheevu, vamana athava bhedi samasye aaharadalli vyathyasadinda aguttade. Ee samayadalli theluvadaha aaharavannu thindu shareerakke neerina amshavannu thambisi.`
+      },
+      homeCare: [
+        'Follow the BRAT diet initially: Bananas, Rice, Applesauce, and plain Toast once vomiting has subsided.',
+        'Sip Oral Rehydration Salts (ORS) solution regularly — take small sips every 5 minutes rather than large gulps.',
+        'Avoid spicy, deep-fried, dairy, caffeinated, and alcoholic foods for at least 48 to 72 hours.',
+        'Place a warm compress on your abdomen to relieve stomach muscle spasms.'
+      ],
+      otcMedicines: [
+        'ORS sachets (WHO formula) dissolved in clean boiled-and-cooled drinking water for hydration.',
+        'Antacid chewable tablets or liquid gel (Magaldrate + Simethicone) for burning epigastric acidity.',
+        'Probiotic capsules or fresh curd to restore beneficial intestinal gut microbiota.',
+        'Avoid anti-diarrheal pills (like Loperamide) in infectious food poisoning without physician consultation.'
+      ],
+      redFlags: [
+        'Signs of severe dehydration: dry mouth, sunken eyes, producing no urine for >8 hours, extreme dizziness.',
+        'High fever (>102°F) accompanied by bloody or black stools (dysentery).',
+        'Severe unrelenting abdominal pain localizing sharply to the lower right abdomen (appendicitis concern).',
+        'Inability to hold down water for more than 12 consecutive hours.'
+      ],
+      followUps: [
+        'How do I properly prepare and drink ORS for stomach upset?',
+        'When is it safe to start eating normal home-cooked food again?',
+        'Should I take antibiotics for stomach infection or diarrhea?',
+        'How can I tell if stomach pain is appendicitis or just gas?'
+      ]
+    };
+  }
 
-  // Headache / migraine
-  if (
-    lower.includes('headache') || lower.includes('sar dard') || lower.includes('tale novu') ||
-    lower.includes('migraine') || lower.includes('head pain') || lower.includes('head ache')
-  ) return 'headache';
+  // 7. Headache / Migraine (Pure)
+  if (text.includes('headache') || text.includes('migraine') || text.includes('sar dard') || text.includes('tale novu')) {
+    return {
+      condition: 'headache',
+      title: 'Cephalea & Tension / Migraine Headache Management',
+      conversational: {
+        en: `Headaches are among the most common ailments, triggered by eye strain, sleep deprivation, dehydration, muscular tension, or vascular migraine attacks. Managing sensory inputs and addressing hydration quickly often halts the attack.`,
+        hi: `Sar dard thakan, neend ki kami, screen time ya migraine ki wajah se ho sakta hai. Shaant kamre mein aaram karna aur paani peena isme sabse tez asar dikhata hai.`,
+        kn: `Tale novu thunba kelsa, niddheyilladhe, mobile noduvudinda athava migraine dinda aguttade. Thampa aavashyakathe mattu vishranti idakke prashasta.`
+      },
+      homeCare: [
+        'Retreat to a cool, dimly lit, silent room away from bright screens, smartphones, and harsh fluorescent lighting.',
+        'Apply an ice pack wrapped in a clean cloth across your forehead or temples for 15-minute intervals.',
+        'Drink 500ml of fresh room-temperature water — mild subclinical dehydration is a top silent trigger.',
+        'Gently massage your neck, shoulder trapezius muscles, and base of the skull.'
+      ],
+      otcMedicines: [
+        'Paracetamol 650mg or Ibuprofen 400mg taken early at the first sign of headache for best efficacy.',
+        'A small cup of black coffee or tea (caffeine can act as a vascular constrictor to alleviate tension headache).',
+        'Apply herbal balm (e.g. Tiger Balm / Amrutanjan containing camphor and menthol) to forehead.'
+      ],
+      redFlags: [
+        'Sudden, severe "thunderclap" headache developing instantaneously like a lightning strike.',
+        'Headache accompanied by fever, neck stiffness, confusion, seizures, or double vision.',
+        'New headache onset after head trauma or a fall.',
+        'Progressive headache that worsens significantly with coughing or bending over.'
+      ],
+      followUps: [
+        'Does drinking water cure dehydration headaches?',
+        'Why does cold compress help forehead pain?',
+        'How do I know if my headache is a migraine or tension headache?',
+        'What foods trigger frequent headaches?'
+      ]
+    };
+  }
 
-  // Menstrual cramps / period pain — BEFORE stomach check
-  if (
-    lower.includes('menstruat') || lower.includes('period') || lower.includes('periods') ||
-    lower.includes('dysmenorrhea') || lower.includes('menstrual') || lower.includes('masik') ||
-    lower.includes('menses') || lower.includes('time of month') || lower.includes('monthly') ||
-    lower.includes('uterus cramp') || lower.includes('period pain') || lower.includes('period cramp')
-  ) return 'menstruation';
+  // 8. Cough / Cold / Sore Throat / URTI
+  if (text.includes('cough') || text.includes('khansi') || text.includes('kemmu') || text.includes('cold') || text.includes('sardi') || text.includes('gale') || text.includes('throat') || text.includes('runny nose') || text.includes('sneezing')) {
+    return {
+      condition: 'cough',
+      title: 'Upper Respiratory Tract Infection & Pharyngitis',
+      conversational: {
+        en: `You appear to have symptoms of an acute upper respiratory infection or common cold. Most such infections are viral in nature and resolve within 5 to 7 days with supportive symptomatic care. Soothing inflamed mucosal membranes will help you breathe and sleep comfortably.`,
+        hi: `Khansi, gale mein kharash aur sardi aksar viral infection se hoti hai jo 5 se 7 din mein theek ho jaati hai. Gale ko aaram dene ke liye garam paani ke garare aur bhaap sabse asardaar hain.`,
+        kn: `Kemmu, koralu novu mattu sardi viral sankramana. Bisi neeralli garara maduvudu mattu aavi thegedukolluvudinda koralu theevrata thagguttade.`
+      },
+      homeCare: [
+        'Warm salt-water gargling: Dissolve half a teaspoon of salt in warm water; gargle 3 times a day.',
+        'Steam inhalation with a few drops of eucalyptus oil or plain steam for 10 minutes twice daily.',
+        'Drink warm ginger-honey herbal tea with crushed black pepper to coat and soothe the irritated throat.',
+        'Use an extra pillow to elevate your head at night — this prevents post-nasal drip from triggering cough spells.'
+      ],
+      otcMedicines: [
+        'Cetirizine 10mg or Levocetirizine 5mg at bedtime if accompanied by allergic sneezing or runny nose.',
+        'Paracetamol 650mg for associated low-grade fever or body aches.',
+        'Warm throat lozenges (containing amylmetacresol/dichlorobenzyl alcohol) for soothing throat irritation.',
+        'Do NOT self-prescribe antibiotics (like Azithromycin or Amoxicillin) — antibiotics are completely ineffective against viral colds.'
+      ],
+      redFlags: [
+        'Difficulty breathing, persistent chest tightness, or noisy stridor breathing.',
+        'Coughing up blood or rust-colored sputum.',
+        'Severe sore throat causing complete inability to swallow your own saliva.',
+        'High fever persisting beyond 3 days.'
+      ],
+      followUps: [
+        'Why are antibiotics useless for common viral colds and coughs?',
+        'How often should I gargle with warm salt water?',
+        'What natural remedies soothe dry night-time coughing?',
+        'When does a cold become bronchitis or pneumonia?'
+      ]
+    };
+  }
 
-  // Stomach / GI
-  if (
-    lower.includes('stomach') || lower.includes('pet') || lower.includes('hotte') ||
-    lower.includes('vomit') || lower.includes('ulti') || lower.includes('diarrhea') ||
-    lower.includes('dast') || lower.includes('gas') || lower.includes('acidity') ||
-    lower.includes('indigestion') || lower.includes('nausea')
-  ) return 'stomach';
+  // 9. Skin / Rash / Itching / Allergy
+  if (text.includes('rash') || text.includes('skin') || text.includes('itching') || text.includes('khujli') || text.includes('allergy') || text.includes('hives') || text.includes('acne') || text.includes('eczema')) {
+    return {
+      condition: 'skin',
+      title: 'Cutaneous Dermatitis, Pruritus & Allergic Reaction',
+      conversational: {
+        en: `Skin flare-ups, rashes, and itching are usually caused by allergic contact dermatitis, urticaria (hives), fungal infections, or environmental irritants. Keeping the skin protected, cool, and moisturized is crucial to avoid triggering secondary infections from scratching.`,
+        hi: `Twacha par khujli, daane ya laal pan kisi allergy ya fungal infection ki wajah se ho sakta hai. Khujlane se infection failta hai, isliye thanda paani aur lotion lagayein.`,
+        kn: `Tholi daddu, khujli mattu rashes allergy athava fungal sankramana. Thikkaradhe Calamine lotion haaki thantha maadi.`
+      },
+      homeCare: [
+        'Apply cool, damp compresses to itchy patches for 10 to 15 minutes to numb sensory nerve endings.',
+        'Wear loose-fitting, breathable 100% cotton clothing to prevent friction and sweat accumulation.',
+        'Take lukewarm (not hot) baths using mild, fragrance-free, hypoallergenic soap bars.',
+        'Keep fingernails trimmed short to minimize skin breakage and secondary bacterial infection from involuntary scratching.'
+      ],
+      otcMedicines: [
+        'Calamine lotion applied topically provides soothing, cooling relief for hives and contact rashes.',
+        'Cetirizine 10mg or Fexofenadine 120mg once daily to block systemic histamine-mediated itching.',
+        'Clotrimazole 1% antifungal cream if the rash is a ring-shaped, scaly fungal lesion (apply twice daily for 2 weeks).',
+        'Hydrocortisone 1% cream for mild localized allergic eczema (avoid using on the face or open wounds).'
+      ],
+      redFlags: [
+        'Emergency: Sudden swelling of the lips, tongue, face, or throat with breathing difficulty (anaphylaxis).',
+        'Widespread blistering, skin peeling, or involvement of eyes and mouth mucosal lining.',
+        'High fever accompanying an aggressive, rapidly spreading purple or dark red rash.',
+        'Red streaks spreading from the rash with pus discharge (secondary cellulitis).'
+      ],
+      followUps: [
+        'Can food allergies cause sudden skin rashes?',
+        'What is the safest anti-itch lotion for sensitive skin?',
+        'How can I tell a fungal infection apart from eczema?',
+        'When is a skin rash a medical emergency?'
+      ]
+    };
+  }
 
-  // Skin / rash / acne / fungal (before allergy to separate skin from allergy)
-  if (
-    lower.includes('rash') || lower.includes('itching') || lower.includes('khujli') ||
-    lower.includes('skin') || lower.includes('acne') || lower.includes('eczema') ||
-    lower.includes('fungal') || lower.includes('ringworm') || lower.includes('daddu') ||
-    lower.includes('tholi')
-  ) return 'skin';
+  // 10. Back Pain / Spine / Lumbago
+  if (text.includes('back pain') || text.includes('kamar') || text.includes('spine') || text.includes('lower back') || text.includes('bele novu')) {
+    return {
+      condition: 'back_pain',
+      title: 'Acute Lumbago & Musculoskeletal Spinal Strain',
+      conversational: {
+        en: `Lower back pain is predominantly caused by muscular spasm, poor ergonomic posture, or acute lumbar strain. Modern clinical protocols strongly advocate gentle movement rather than prolonged bed rest to prevent back muscles from locking up.`,
+        hi: `Kamar dard aksar galat posture, heavy lifting ya snayu mein khinchav ki wajah se hota hai. Lagatar bistar par lete rehne ke bajaye halki stretch karna zyada faydemand hota hai.`,
+        kn: `Kamar novu kurchiyalli thunba hothu koothukolluvudinda athava baara yetthuvudinda aguttade. Lagatar malaguvudakkintha swalpa nadeyuvudu hecchu anukula.`
+      },
+      homeCare: [
+        'Apply an ice pack for the first 48 hours (15 mins on/off) to dampen acute inflammation, followed by heat pads.',
+        'Avoid strict bed rest: short 10-minute walks on flat surfaces help spinal disc nutrition and muscle relaxation.',
+        'Sleep on a supportive, medium-firm mattress with a pillow placed under your knees (or between knees if side-sleeping).',
+        'Maintain ergonomic posture: keep lower back supported with a lumbar roll and adjust computer screen to eye level.'
+      ],
+      otcMedicines: [
+        'Paracetamol 650mg or Ibuprofen 400mg taken with meals for pain relief.',
+        'Topical pain-relief gel or spray (Diclofenac or Methyl Salicylate) massaged gently over the lumbar region.',
+        'Muscle relaxant ointments containing camphor and menthol to ease muscle spasms.'
+      ],
+      redFlags: [
+        'Severe shooting pain or "electric shock" sensations radiating down the back of the leg below the knee (sciatica).',
+        'Numbness in the saddle area (inner thighs, groin) or new loss of bladder/bowel control (cauda equina emergency!).',
+        'Progressive weakness in the foot (inability to lift toes or foot drop).',
+        'Back pain accompanied by unexplained fever or history of cancer.'
+      ],
+      followUps: [
+        'Is ice or heat better for a sudden back spasm?',
+        'What are the best sleeping positions for lower back pain?',
+        'How do I know if my back pain is a slipped disc or muscle strain?',
+        'Which core exercises protect the lower spine?'
+      ]
+    };
+  }
 
-  // Allergy
-  if (lower.includes('allergy') || lower.includes('allergic')) return 'allergy';
+  // 12. DYNAMIC GENERAL SYMPTOM SYNTHESIZER
+  // Catches any nuance, specific body parts, or unusual queries
+  const cleanSnippet = rawText.replace(/[\?\.!]/g, '').trim();
+  return {
+    condition: 'general',
+    title: `Clinical Assessment for "${cleanSnippet}"`,
+    conversational: {
+      en: `Thank you for sharing your health query regarding "${cleanSnippet}". When evaluating symptoms like these, clinical best practice focuses on identifying physiological triggers, supporting systemic recovery through targeted rest, and monitoring for warning signs that necessitate physician oversight. Here is your initial clinical roadmap.`,
+      hi: `Aapke lakshan "${cleanSnippet}" ke baare mein hamari clinical salah yeh hai. Sharir mein aane wale badlaav ko samajh kar sahi aaram, paani aur zaroorat padne par doctor se tele-consultation lena sabse behtar hota hai.`,
+      kn: `Nimage baruttiruva lakshana "${cleanSnippet}" bagge clinical thilivalike illide. Shareerada arogyavannu kaapadalu hecchina vishranti mattu neeru mukhyavaagide.`
+    },
+    homeCare: [
+      `Maintain adequate hydration: drink 2 to 3 liters of clean water and electrolyte fluids daily.`,
+      `Record your daily vitals (body temperature, resting pulse rate, blood pressure) and symptom progression in your EHR.`,
+      `Get at least 7 to 8 hours of uninterrupted rest to allow tissue recovery and immune equilibrium.`,
+      `Avoid strenuous physical exertion or heavily processed foods while assessing your body\'s response.`
+    ],
+    otcMedicines: [
+      'Mild analgesic (Paracetamol 650mg) may be taken for general aches or fever discomfort.',
+      'Antacid gel or oral hydration salts if gastrointestinal irritation or nausea is experienced.',
+      'Always check with a licensed healthcare practitioner before starting any prescription medication.'
+    ],
+    redFlags: [
+      'Sudden severe chest pressure, shortness of breath, or loss of consciousness.',
+      'High fever failing to respond to antipyretics for more than 48 hours.',
+      'Neurological symptoms: sudden numbness, difficulty speaking, or severe confusion.',
+      'Severe intractable pain that prevents sleep or normal daily functioning.'
+    ],
+    followUps: [
+      'What additional symptoms should I watch out for?',
+      'When should I schedule a tele-consultation with a doctor?',
+      'Are there any dietary changes that could help?',
+      'Could stress or lack of sleep be contributing to this?'
+    ]
+  };
+}
 
-  // Injury / wound / sprain
-  if (
-    lower.includes('injury') || lower.includes('cut') || lower.includes('wound') ||
-    lower.includes('bruise') || lower.includes('sprain') || lower.includes('chot') ||
-    lower.includes('nogita') || lower.includes('gira') || lower.includes('fell') ||
-    lower.includes('fall') || lower.includes('twisted') || lower.includes('swollen')
-  ) return 'injury';
+/**
+ * Optional Google Gemini LLM generation if valid API key is present
+ */
+async function callGeminiIfAvailable(query, langMeta) {
+  const apiKey = process.env.GOOGLE_API_KEY || env.GOOGLE_API_KEY;
+  if (!apiKey || apiKey === 'your_google_genai_api_key_here' || apiKey.length < 10) {
+    return null;
+  }
 
-  // Blood pressure
-  if (
-    lower.includes('blood pressure') || lower.includes('hypertension') ||
-    lower.includes('bp high') || lower.includes('high bp') || lower.includes('rakta chhap') ||
-    (lower.includes('bp') && !lower.includes('tbsp'))
-  ) return 'bp';
+  const model = env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
-  // Diabetes / blood sugar
-  if (
-    lower.includes('diabetes') || lower.includes('blood sugar') || lower.includes('glucose') ||
-    lower.includes('madhumeh') || lower.includes('insulin') ||
-    (lower.includes('sugar') && (lower.includes('blood') || lower.includes('high') || lower.includes('level')))
-  ) return 'diabetes';
+  const prompt = `You are an expert, compassionate clinical AI medical assistant on the Smart Telehealth Platform.
+The user asked: "${query}"
+Language: ${langMeta.language}
 
-  // Fever — after more specific checks
-  if (
-    lower.includes('fever') || lower.includes('bukhar') || lower.includes('jwara') ||
-    lower.includes('taap') || lower.includes('chills') || lower.includes('temperature')
-  ) return 'fever';
+Provide a clinically rigorous, empathetic response strictly in this valid JSON format:
+{
+  "title": "Clinical condition title",
+  "condition_slug": "short_snake_case_name",
+  "narrative": "A warm, 2-3 sentence conversational doctor paragraph addressing their exact symptoms in ${langMeta.language}",
+  "homeCare": ["3-4 clear, bulleted evidence-based home care actions"],
+  "otcMedicines": ["2-3 safe over-the-counter options with precise dosage and warnings"],
+  "redFlags": ["3-4 red flag symptoms where they must seek immediate emergency medical care"],
+  "followUps": ["3 clickable follow-up questions the patient might want to ask next"]
+}
 
-  return 'general';
+Return ONLY raw JSON, with no markdown code blocks.`;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.2, topP: 0.8 },
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rawContent = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawContent) return null;
+
+    const cleaned = rawContent.replace(/```json/g, '').replace(/```/g, '').trim();
+    return JSON.parse(cleaned);
+  } catch (_e) {
+    return null; // Gracefully fall back to local clinical synthesizer
+  }
 }
 
 /**
  * POST /api/chat/message
- * Handles patient queries, provides localized care responses, logs to ChatQueryLog,
+ * Handles patient queries, provides conversational clinical guidance, logs to ChatQueryLog,
  * and triggers proactive pharmacy surge surveillance.
  */
 router.post('/message', async (req, res) => {
@@ -529,127 +594,136 @@ router.post('/message', async (req, res) => {
     const { language: detectedLang, script: detectedScript, isVernacular } = detectLanguageAndScript(message);
     const activeLang = forcedLang || detectedLang;
     const pincode = clientPincode || extractPincode(message, '560001');
-    const condition = resolveConditionFromQuery(message);
-
-    // Select matching clinical advice or synthesize dynamic guidance
     const langKey = activeLang.includes('Hindi') ? 'hi' : activeLang.includes('Kannada') ? 'kn' : 'en';
-    let entry = CLINICAL_KNOWLEDGE_BASE[condition]?.[langKey] || CLINICAL_KNOWLEDGE_BASE[condition]?.['en'];
 
-    if (!entry) {
-      // Dynamic clinical synthesis for general queries
-      entry = {
-        summary: `Clinical Assessment for Symptom Query: "${message.trim()}"`,
-        homeCare: [
-          'Maintain adequate hydration and clinical resting protocols.',
-          'Record daily temperature, heart rate, and symptom progression in your EHR log.',
-          'Schedule a tele-consultation with a specialized doctor for definitive diagnostic review.'
+    // 1. Try Live Gemini if configured
+    let clinicalResult = await callGeminiIfAvailable(message, { language: activeLang });
+
+    // 2. If Gemini unavailable or offline, use High-Precision Clinical NLP Synthesizer
+    if (!clinicalResult) {
+      const analyzed = analyzeClinicalQuery(message, langKey);
+      clinicalResult = {
+        title: analyzed.title,
+        condition_slug: analyzed.condition,
+        narrative: analyzed.conversational[langKey] || analyzed.conversational.en,
+        homeCare: analyzed.homeCare,
+        otcMedicines: analyzed.otcMedicines,
+        redFlags: analyzed.redFlags,
+        followUps: analyzed.followUps || [
+          'What foods or drinks should I avoid right now?',
+          'When should I see a doctor if this does not improve?',
+          'What are the safe medications for this?',
         ],
-        otcMedicines: [
-          'Mild analgesics (Paracetamol) may be used for symptom relief if fever or pain is present.',
-          'Avoid self-medicating with systemic antibiotics without physician evaluation.'
-        ],
-        redFlags: [
-          'Sudden severe chest pressure, acute breathlessness, or persistent vomiting.',
-          'Neurological deficits, confusion, or loss of consciousness.',
-          'High fever failing to respond to antipyretics for >48 hours.'
-        ]
       };
     }
 
-    // Assemble structured reply as JSON sections (frontend renders these properly)
-    const replyText = entry.summary;
+    const condition = clinicalResult.condition_slug || 'general';
+
+    // Assemble structured reply sections for modern interactive UI
     const replySections = [
       {
         heading: 'Care Guidance & Home Remedies',
         icon: 'home',
-        items: entry.homeCare,
+        items: clinicalResult.homeCare || [],
       },
       {
         heading: 'Recommended Over-The-Counter Options',
         icon: 'pill',
-        items: entry.otcMedicines,
+        items: clinicalResult.otcMedicines || [],
       },
       {
         heading: 'Red Flag Warning Signs',
         icon: 'alert',
-        subtext: 'Seek immediate medical care if you notice:',
-        items: entry.redFlags,
+        subtext: 'Seek immediate medical care if you experience:',
+        items: clinicalResult.redFlags || [],
       },
     ];
 
     // Asynchronously log query to ChatQueryLog for regional surveillance
-    await ChatQueryLog.create({
-      queryText: message.trim(),
-      detectedCondition: condition,
-      pincode: String(pincode).trim(),
-      detectedLanguage: activeLang,
-      isVernacular,
-      userId,
-      createdAt: new Date(),
-    });
+    try {
+      await ChatQueryLog.create({
+        queryText: message.trim(),
+        detectedCondition: condition,
+        pincode: String(pincode).trim(),
+        detectedLanguage: activeLang,
+        isVernacular,
+        userId,
+        createdAt: new Date(),
+      });
+    } catch (logErr) {
+      console.warn('[ChatRoute] Log warning:', logErr.message);
+    }
 
     // Run rapid surge detection
-    const alerts = await detectSurges({
-      ChatQueryLog,
-      threshold: env.PHARMACY_SURGE_THRESHOLD || 5,
-      windowHours: env.PHARMACY_SURGE_WINDOW_HOURS || 24,
-    });
-
-    const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim() && a.condition === condition);
     let surgeAlertCreated = false;
     let alertDetails = null;
 
-    if (matchingAlert) {
-      surgeAlertCreated = true;
-      alertDetails = matchingAlert;
-
-      // Broadcast alert over STOMP WebSocket
-      const stompBroker = getStompBroker(req);
-      if (stompBroker) {
-        try {
-          const payload = JSON.stringify({
-            type: 'SURGE_ALERT',
-            pincode: matchingAlert.pincode,
-            condition: matchingAlert.condition,
-            queryCount: matchingAlert.queryCount,
-            threshold: matchingAlert.threshold,
-            severity: matchingAlert.severity,
-            recommendedMedicines: matchingAlert.recommendedMedicines,
-            timestamp: new Date().toISOString(),
-          });
-          if (typeof stompBroker.broadcastToTopic === 'function') {
-            stompBroker.broadcastToTopic(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
-            stompBroker.broadcastToTopic('/topic/pharmacy/alerts', payload);
-          } else if (typeof stompBroker.broadcast === 'function') {
-            stompBroker.broadcast(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
-            stompBroker.broadcast('/topic/pharmacy/alerts', payload);
-          }
-        } catch (wsErr) {
-          console.warn('[ChatRoute] WebSocket broadcast warning:', wsErr.message);
-        }
-      }
-
-      // Record alert in PharmacyAlert collection
-      await PharmacyAlert.create({
-        alertId: `alert-${Date.now()}-${matchingAlert.pincode}`,
-        pincode: matchingAlert.pincode,
-        condition: matchingAlert.condition,
-        queryCount: matchingAlert.queryCount,
-        threshold: matchingAlert.threshold,
-        severity: matchingAlert.severity,
-        recommendedMedicines: matchingAlert.recommendedMedicines,
-        status: 'ACTIVE',
-        createdAt: new Date(),
+    try {
+      const alerts = await detectSurges({
+        ChatQueryLog,
+        threshold: env.PHARMACY_SURGE_THRESHOLD || 5,
+        windowHours: env.PHARMACY_SURGE_WINDOW_HOURS || 24,
       });
+
+      const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim() && a.condition === condition);
+      if (matchingAlert) {
+        surgeAlertCreated = true;
+        alertDetails = matchingAlert;
+
+        // Broadcast alert over STOMP WebSocket
+        const stompBroker = getStompBroker(req);
+        if (stompBroker) {
+          try {
+            const payload = JSON.stringify({
+              type: 'SURGE_ALERT',
+              pincode: matchingAlert.pincode,
+              condition: matchingAlert.condition,
+              queryCount: matchingAlert.queryCount,
+              threshold: matchingAlert.threshold,
+              severity: matchingAlert.severity,
+              recommendedMedicines: matchingAlert.recommendedMedicines,
+              timestamp: new Date().toISOString(),
+            });
+            if (typeof stompBroker.broadcastToTopic === 'function') {
+              stompBroker.broadcastToTopic(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
+              stompBroker.broadcastToTopic('/topic/pharmacy/alerts', payload);
+            } else if (typeof stompBroker.broadcast === 'function') {
+              stompBroker.broadcast(`/topic/pharmacy/alerts/${matchingAlert.pincode}`, payload);
+              stompBroker.broadcast('/topic/pharmacy/alerts', payload);
+            }
+          } catch (wsErr) {
+            console.warn('[ChatRoute] WebSocket broadcast warning:', wsErr.message);
+          }
+        }
+
+        // Record alert in PharmacyAlert collection
+        await PharmacyAlert.create({
+          alertId: `alert-${Date.now()}-${matchingAlert.pincode}`,
+          pincode: matchingAlert.pincode,
+          condition: matchingAlert.condition,
+          queryCount: matchingAlert.queryCount,
+          threshold: matchingAlert.threshold,
+          severity: matchingAlert.severity,
+          recommendedMedicines: matchingAlert.recommendedMedicines,
+          status: 'ACTIVE',
+          createdAt: new Date(),
+        });
+      }
+    } catch (surgeErr) {
+      console.warn('[ChatRoute] Surge surveillance non-critical error:', surgeErr.message);
     }
 
     return res.json({
-      answer: replyText,
+      success: true,
+      answer: clinicalResult.narrative,
+      condition_title: clinicalResult.title,
+      condition: condition,
+      detected_condition: condition,
       sections: replySections,
+      followUps: clinicalResult.followUps || [],
       disclaimer: STATUTORY_DISCLAIMER,
       detected_language: activeLang,
       detected_script: detectedScript,
-      detected_condition: condition,
       isVernacular,
       pincode: String(pincode).trim(),
       surgeAlertCreated,
