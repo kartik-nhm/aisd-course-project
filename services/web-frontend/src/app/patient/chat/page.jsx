@@ -510,6 +510,11 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
               {message.detectedLang}
             </span>
           )}
+          {message.ragTelemetry?.model && (
+            <span className="text-[10px] text-purple-300 font-mono px-1.5 py-0.5 rounded bg-purple-500/10 border border-purple-500/20">
+              {message.ragTelemetry.model}
+            </span>
+          )}
           {message.ragTelemetry?.isRagRetrieved && (
             <span className="text-[10px] text-indigo-300 px-1.5 py-0.5 rounded bg-indigo-500/10">
               RAG Verified
@@ -809,7 +814,7 @@ export default function MultilingualChatPage() {
               </h1>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              English · Hinglish · Kanglish · Regional disease surveillance
+              Qwen3.8-27B (AMD TokenLab) · Vector RAG · Hinglish & Kanglish
             </p>
           </div>
 
