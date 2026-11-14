@@ -50,7 +50,58 @@ function SectionIcon({ type, className }) {
 function getResilientLocalAdvice(query) {
   const text = String(query || '').toLowerCase();
 
-  // 1. Compound: Migraine + Stomach / Nausea
+  // 1. Blunt Abdominal Trauma / Fall Injury
+  if (
+    (text.includes('fall') || text.includes('fell') || text.includes('accident') || text.includes('injury') || text.includes('hit') || text.includes('chot') || text.includes('slip') || text.includes('trip')) &&
+    (text.includes('stomach') || text.includes('pet') || text.includes('abdomen') || text.includes('belly') || text.includes('hotte'))
+  ) {
+    return {
+      conditionTitle: 'Blunt Abdominal Trauma & Fall-Induced Internal Injury Assessment',
+      conditionSlug: 'trauma_abdominal',
+      detectedLang: 'English',
+      isVernacular: false,
+      answer: 'Experiencing stomach or abdominal pain following a physical fall is a serious sign of potential blunt abdominal trauma. Even in the absence of surface cuts or visible bruising, blunt impact forces can cause abdominal wall contusion, hematoma, or internal organ injury to the spleen or liver. This requires immediate clinical trauma evaluation rather than digestive home care.',
+      sections: [
+        {
+          heading: 'Care Guidance & Home Remedies',
+          icon: 'home',
+          items: [
+            'Rest in a comfortable lying position with knees slightly bent to reduce abdominal wall tension.',
+            'Apply a towel-wrapped cold ice pack to painful surface areas for 15 minutes to limit contusion swelling.',
+            'DO NOT ingest heavy meals, milk, or large volumes of water until evaluated by a trauma physician (in case urgent ultrasound or imaging is required).',
+            'Avoid pressing, massaging, or palpating the painful abdomen deeply.'
+          ]
+        },
+        {
+          heading: 'Recommended Over-The-Counter Options',
+          icon: 'pill',
+          items: [
+            'STRICTLY CONTRAINDICATED: Do NOT take Aspirin, Ibuprofen, Diclofenac, or NSAIDs — they inhibit clotting and heighten the risk of severe internal bleeding after trauma.',
+            'Paracetamol 650mg may only be taken if specifically approved by a trauma doctor.',
+            'Do NOT take digestive antacids, laxatives, or anti-spasmodic drugs for trauma pain.'
+          ]
+        },
+        {
+          heading: 'Red Flag Warning Signs',
+          icon: 'alert',
+          subtext: 'Seek immediate emergency hospital care (Call 108 / 112) if you observe:',
+          items: [
+            'Signs of hypovolemic shock: sudden dizziness, cold clammy skin, rapid weak pulse, or fainting.',
+            'Rigid, tense, "board-like" abdominal wall or severe rebound tenderness.',
+            'Visible bruising around the navel (Cullen\'s sign) or on the flanks (Grey Turner\'s sign).',
+            'Vomiting blood, blood in urine, or black tarry stools.'
+          ]
+        }
+      ],
+      followUps: [
+        'When is stomach pain after a fall considered a medical emergency?',
+        'Why are painkillers like Ibuprofen strictly forbidden after an injury or fall?',
+        'What tests do doctors perform to check for internal bleeding after a fall?'
+      ]
+    };
+  }
+
+  // 2. Compound: Migraine + Stomach / Nausea
   if (
     (text.includes('migraine') || text.includes('headache') || text.includes('sar dard') || text.includes('tale novu')) &&
     (text.includes('stomach') || text.includes('pet') || text.includes('hotte') || text.includes('nausea') || text.includes('vomit') || text.includes('ulti'))
@@ -469,6 +520,12 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
               {message.detectedCondition}
             </span>
           )}
+          {message.ragTelemetry?.isRagRetrieved && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+              <Sparkles className="w-3 h-3 text-indigo-400" />
+              Vector RAG ({message.ragTelemetry.similarityScore}%)
+            </span>
+          )}
           {message.isOffline && (
             <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20">
               <Activity className="w-3 h-3 text-amber-400" />
@@ -652,6 +709,7 @@ export default function MultilingualChatPage() {
   }, [messages, loading]);
 
   const samplePrompts = [
+    { label: 'Fall Trauma', text: 'my stomach is paining due to a fall', lang: 'en' },
     { label: 'Period Pain', text: 'stomach ache during menstruation any remedies?', lang: 'en' },
     { label: 'Migraine + GI', text: 'stomach ache due to migraines', lang: 'en' },
     { label: 'Hinglish', text: 'Mujhe 3 din se tez bukhar aur sar dard ho raha hai', lang: 'hi' },
@@ -698,6 +756,7 @@ export default function MultilingualChatPage() {
         conditionTitle: data.condition_title || data.condition,
         sections: data.sections || null,
         followUps: data.followUps || [],
+        ragTelemetry: data.rag_telemetry || null,
         disclaimer: data.disclaimer || null,
         detectedLang: data.detected_language,
         detectedCondition: data.detected_condition,

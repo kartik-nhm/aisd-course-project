@@ -93,7 +93,7 @@ export default function PharmacyAlertsPage() {
         setIsConnected(false);
       },
       onStompError: (frame) => {
-        console.error('[Pharmacy STOMP Error]:', frame.headers['message']);
+        console.warn('[Pharmacy STOMP Status]:', frame.headers['message'] || 'Connection status notice');
       },
     });
 
