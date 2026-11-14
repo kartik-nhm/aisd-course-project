@@ -125,6 +125,46 @@ const CLINICAL_KNOWLEDGE_BASE = [
     ]
   },
   {
+    id: 'headache',
+    condition: 'headache',
+    title: 'Cephalea & Tension / Migraine Headache Management',
+    category: 'Neurological Care',
+    keywords: [
+      'headache', 'head', 'migraine', 'sar dard', 'sardard', 'tale novu', 'talenovu',
+      'tali', 'tale', 'thale', 'sar', 'paining', 'pain', 'panining', 'panning', 'nusatet',
+      'nusateta', 'novtidhe', 'throbbing', 'temple', 'forehead', 'tension', 'cluster', 'cephalalgia'
+    ],
+    summary: 'Clinical triage, sensory rest, and analgesic guidance for acute tension headaches, cephalea, and vascular migraines. Differentiation from secondary intracranial emergencies.',
+    narrative: {
+      en: 'Experiencing head pain or a tension headache can be deeply uncomfortable. Headaches commonly arise from muscle contraction around the scalp and neck, prolonged screen time, dehydration, stress, or vascular migraine changes. Resting in a low-stimulus environment, rehydrating, and gentle cervical relaxation offer prompt relief.',
+      hi: 'Sar mein dard (headache) hona aksar thakan, tanav, paani ki kami ya migraine ki wajah se hota hai. Shaant aur andhere kamre mein aaram karna aur paani peena isme sabse tez asar dikhata hai.',
+      kn: 'Tale novu (headache) samanyavagi thada, niddeya korathe, mobile noduvudinda athava stress-ninda baruttade. Belakillada shantha kothadiyalli aaram maadi, neeru kudiyeeri mattu screen noduvudannu nillisi.'
+    },
+    homeCare: [
+      'Retreat to a cool, dimly lit, silent room away from bright screens, smartphones, and harsh fluorescent lighting.',
+      'Hydration: Drink 500ml of cool water or electrolyte fluid immediately — mild subclinical dehydration is a top silent trigger.',
+      'Apply an ice pack wrapped in a clean cloth across your forehead or temples for 15-minute intervals.',
+      'Gently massage your neck, shoulder trapezius muscles, and base of the skull to relieve cervical tension.'
+    ],
+    otcMedicines: [
+      'Paracetamol 650mg or Ibuprofen 400mg taken early with a glass of water provides reliable analgesic relief.',
+      'A small cup of black coffee or tea (caffeine acts as a mild cranial vasoconstrictor to alleviate tension pain).',
+      'Herbal balms containing menthol and camphor applied gently to temples provide soothing sensory distraction.'
+    ],
+    redFlags: [
+      'Sudden, explosive "thunderclap" headache that reaches maximum intensity within seconds.',
+      'Headache accompanied by stiff neck, high fever, confusion, difficulty speaking, or altered consciousness.',
+      'Focal neurological deficits: unilateral weakness, vision loss, or numbness in face or limbs.',
+      'Headache onset directly following head trauma or fall with loss of consciousness.'
+    ],
+    followUps: [
+      'What is the difference between a tension headache and a migraine?',
+      'Does drinking water cure dehydration headaches?',
+      'When should I see a neurologist for recurring headaches?',
+      'What are the warning signs of a dangerous headache?'
+    ]
+  },
+  {
     id: 'menstruation',
     condition: 'menstruation',
     title: 'Primary Dysmenorrhea (Menstrual Cramps & Pelvic Pain)',
@@ -371,6 +411,37 @@ const CLINICAL_KNOWLEDGE_BASE = [
       'Why are antibiotics useless for common viral colds and coughs?',
       'What natural remedies soothe dry night-time coughing?'
     ]
+  },
+  {
+    id: 'general_triage',
+    condition: 'general',
+    title: 'General Clinical Assessment & Symptom Evaluation',
+    category: 'Primary Care Triage',
+    keywords: ['general', 'health', 'unwell', 'checkup', 'advice', 'help', 'doctor', 'problem', 'feeling', 'symptom', 'feel', 'weird', 'strange', 'unspecific'],
+    summary: 'General clinical triage protocol for unspecified symptom presentation. Focuses on vital sign monitoring, rest, hydration, and physician evaluation.',
+    narrative: {
+      en: 'Thank you for sharing your symptoms. When assessing generalized discomfort, clinical best practice focuses on resting affected systems, tracking vitals, staying well-hydrated, and consulting a healthcare provider if symptoms persist.',
+      hi: 'Apne lakshan batane ke liye dhanyawad. Kisi bhi takleef mein aaram karna, paani peena aur doctor se paramarsh lena sabse behtar hota hai.',
+      kn: 'Nimma samasyege shantha aaram, neeru kudiyuvudu mattu doctor bheti maduvudu prashasta.'
+    },
+    homeCare: [
+      'Ensure 7-8 hours of restful sleep and avoid strenuous exertion.',
+      'Drink 2 to 3 liters of clean water and electrolyte fluids daily.',
+      'Keep a symptom log noting when discomfort began and any relieving factors.'
+    ],
+    otcMedicines: [
+      'Paracetamol 650mg may be used for mild aches or fever.',
+      'Consult a licensed physician before starting any prescription therapy.'
+    ],
+    redFlags: [
+      'Sudden acute chest tightness or breathlessness.',
+      'Severe intractable pain unresponsive to rest.',
+      'Loss of consciousness, severe dizziness, or high fever.'
+    ],
+    followUps: [
+      'What additional symptoms should I monitor?',
+      'When is the right time to schedule a doctor consultation?'
+    ]
   }
 ];
 
@@ -382,15 +453,24 @@ function normalizeQueryAndExtractEntities(rawText) {
 
   // Normalize common phonetic typos & vernacular variants
   cleaned = cleaned
+    .replace(/\bpanining\b/g, 'paining')
+    .replace(/\bpanin\b/g, 'paining')
     .replace(/\bpanning\b/g, 'paining')
     .replace(/\bpainning\b/g, 'paining')
     .replace(/\bto due\b/g, 'due to')
     .replace(/\bstomache\b/g, 'stomach')
     .replace(/\bstomachache\b/g, 'stomach ache')
     .replace(/\bheadach\b/g, 'headache')
+    .replace(/\bhed\b/g, 'head')
     .replace(/\bfeverr\b/g, 'fever')
     .replace(/\bvommit\b/g, 'vomit')
-    .replace(/\bcoug\b/g, 'cough');
+    .replace(/\bcoug\b/g, 'cough')
+    .replace(/\bnang\b/g, 'nange')
+    .replace(/\btali\b/g, 'tale')
+    .replace(/\bthale\b/g, 'tale')
+    .replace(/\bnusatet\b/g, 'novu')
+    .replace(/\bnusateta\b/g, 'novu')
+    .replace(/\bnovtidhe\b/g, 'novu');
 
   const entities = {
     normalizedText: cleaned,
@@ -411,7 +491,7 @@ function normalizeQueryAndExtractEntities(rawText) {
   if (cleaned.includes('stomach') || cleaned.includes('pet') || cleaned.includes('abdomen') || cleaned.includes('belly') || cleaned.includes('hotte')) {
     entities.anatomy.push('abdomen');
   }
-  if (cleaned.includes('head') || cleaned.includes('sar') || cleaned.includes('tale') || cleaned.includes('migraine')) {
+  if (cleaned.includes('head') || cleaned.includes('sar') || cleaned.includes('tale') || cleaned.includes('tali') || cleaned.includes('thale') || cleaned.includes('migraine')) {
     entities.anatomy.push('head');
   }
   if (cleaned.includes('chest') || cleaned.includes('chhati') || cleaned.includes('ede')) {
@@ -425,7 +505,7 @@ function normalizeQueryAndExtractEntities(rawText) {
   }
 
   // 3. Symptoms
-  if (cleaned.includes('pain') || cleaned.includes('paining') || cleaned.includes('dard') || cleaned.includes('novu') || cleaned.includes('ache') || cleaned.includes('hurting')) {
+  if (cleaned.includes('pain') || cleaned.includes('paining') || cleaned.includes('dard') || cleaned.includes('novu') || cleaned.includes('nusatet') || cleaned.includes('nusateta') || cleaned.includes('novtidhe') || cleaned.includes('ache') || cleaned.includes('hurting')) {
     entities.symptoms.push('pain');
   }
   if (cleaned.includes('fever') || cleaned.includes('bukhar') || cleaned.includes('jwara') || cleaned.includes('temperature') || cleaned.includes('chills')) {
@@ -441,26 +521,46 @@ function normalizeQueryAndExtractEntities(rawText) {
   return entities;
 }
 
+const STOP_WORDS = new Set([
+  'and', 'the', 'is', 'in', 'at', 'of', 'a', 'an', 'to', 'for', 'with', 'on', 'that', 'this',
+  'it', 'from', 'as', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had',
+  'do', 'does', 'did', 'but', 'or', 'so', 'if', 'not', 'no', 'can', 'could', 'will', 'would',
+  'shall', 'should', 'may', 'might', 'must', 'about', 'into', 'through', 'after', 'before',
+  'i', 'me', 'my', 'myself', 'we', 'our', 'ours', 'you', 'your', 'yours', 'he', 'him', 'his',
+  'she', 'her', 'they', 'them', 'their', 'what', 'which', 'who', 'whom', 'these', 'those'
+]);
+
 /**
  * High-performance TF-IDF & Cosine Similarity Vector Retriever
  */
 function retrieveClinicalVectorDocs(query, topK = 3) {
-  const { normalizedText, anatomy, isTrauma } = normalizeQueryAndExtractEntities(query);
-  const queryTokens = normalizedText.split(/[\s,;.!?-]+/).filter((t) => t.length > 2);
+  const { normalizedText, anatomy, symptoms, isTrauma } = normalizeQueryAndExtractEntities(query);
+  const queryTokens = normalizedText
+    .split(/[\s,;.!?-]+/)
+    .filter((t) => t.length > 2 && !STOP_WORDS.has(t));
 
   const scoredDocs = CLINICAL_KNOWLEDGE_BASE.map((doc) => {
     let score = 0;
 
-    // Token frequency match with keyword weights
+    // Token frequency match with keyword weights & word boundaries
     for (const token of queryTokens) {
       if (doc.keywords.includes(token)) {
         score += 2.0;
-      } else if (doc.summary.toLowerCase().includes(token)) {
+      } else if (new RegExp('\\b' + token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(doc.summary)) {
         score += 0.8;
       }
     }
 
     // High-priority clinical disambiguation rules:
+    // 0. Head pain / Headache / Migraine (Pure - no fever, no abdominal, no trauma)
+    if (anatomy.includes('head') && !anatomy.includes('abdomen') && !isTrauma && !symptoms.includes('fever')) {
+      if (doc.id === 'headache') {
+        score += 20.0;
+      } else if (doc.id === 'trauma_abdominal') {
+        score -= 20.0;
+      }
+    }
+
     // 1. Blunt Abdominal Trauma: If user suffered a fall/trauma AND mentions stomach/abdomen,
     //    massively boost trauma_abdominal and heavily penalize food-poisoning gastroenteritis!
     if (isTrauma && anatomy.includes('abdomen')) {
@@ -488,12 +588,12 @@ function retrieveClinicalVectorDocs(query, topK = 3) {
 
     // 5. Dengue vs general fever
     if ((normalizedText.includes('dengue') || (normalizedText.includes('fever') && (normalizedText.includes('eye') || normalizedText.includes('rash') || normalizedText.includes('platelet')))) && doc.id === 'dengue') {
-      score += 15.0;
+      score += 25.0;
     }
 
     // 6. Febrile illness: bukhar / jwara / fever
-    if ((normalizedText.includes('bukhar') || normalizedText.includes('jwara') || normalizedText.includes('fever')) && doc.id === 'fever') {
-      score += 6.0;
+    if ((normalizedText.includes('bukhar') || normalizedText.includes('jwara') || normalizedText.includes('fever') || symptoms.includes('fever')) && doc.id === 'fever') {
+      score += 20.0;
     }
 
     return {
@@ -513,8 +613,12 @@ function retrieveClinicalVectorDocs(query, topK = 3) {
 async function generateRAGResponse(query, langKey = 'en', langMeta = { language: 'English' }) {
   const normalized = normalizeQueryAndExtractEntities(query);
   const retrievedMatches = retrieveClinicalVectorDocs(query, 3);
-  const topMatch = retrievedMatches[0]?.doc || CLINICAL_KNOWLEDGE_BASE[0];
-  const topScore = retrievedMatches[0]?.similarityPercentage || 88;
+  
+  // Guard against defaulting unmatched queries to index 0 (trauma_abdominal)
+  const bestMatch = (retrievedMatches[0] && retrievedMatches[0].score >= 2.0) ? retrievedMatches[0] : null;
+  const generalDoc = CLINICAL_KNOWLEDGE_BASE.find((d) => d.id === 'general_triage') || CLINICAL_KNOWLEDGE_BASE[0];
+  const topMatch = bestMatch ? bestMatch.doc : generalDoc;
+  const topScore = bestMatch ? bestMatch.similarityPercentage : 60;
 
   // Assemble context chunks for LLM or local dynamic generation
   const contextChunks = retrievedMatches.map((m) => `[Category: ${m.doc.category}] ${m.doc.title}: ${m.doc.summary}`);
@@ -544,6 +648,9 @@ async function generateRAGResponse(query, langKey = 'en', langMeta = { language:
   return {
     condition: topMatch.condition,
     condition_title: topMatch.title,
+    conditionTitle: topMatch.title,
+    condition_slug: topMatch.condition,
+    title: topMatch.title,
     narrative: narrativeText,
     sections: structuredSections,
     followUps: topMatch.followUps,

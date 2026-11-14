@@ -32,22 +32,28 @@ function getStompBroker(req) {
 function detectLanguageAndScript(text) {
   const lower = String(text || '').toLowerCase();
 
+  // Helper for whole-word boundary matching to prevent false positives (e.g. 'pani' inside 'panining')
+  const hasWord = (kwList, str) =>
+    kwList.some((k) => new RegExp('(^|[^a-zA-Z0-9])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-zA-Z0-9]|$)', 'i').test(str));
+
   // Romanized Hindi / Hinglish cues
   const hindiKeywords = [
-    'mujhe', 'humko', 'mera', 'meri', 'mere', 'bukhar', 'jwar', 'sar dard', 'dard',
-    'gale', 'khansi', 'dawa', 'dawakhana', 'din se', 'tez', 'chhati', 'pet', 'ulti',
-    'chakkar', 'khana', 'pina', 'pani', 'dast', 'saas', 'kamzori', 'susthu', 'badan',
+    'mujhe', 'humko', 'mera', 'meri', 'mere', 'bukhar', 'jwar', 'sar dard', 'sir dard', 'dard',
+    'sar', 'sir', 'sardard', 'gale', 'khansi', 'dawa', 'dawakhana', 'din se', 'tez', 'chhati',
+    'pet', 'ulti', 'chakkar', 'khana', 'pina', 'pani', 'dast', 'saas', 'kamzori', 'susthu', 'badan',
     'kamar', 'kya', 'kaise', 'theek', 'karna', 'kripya', 'masik'
   ];
-  const hasHindiWord = hindiKeywords.some((w) => lower.includes(w));
+  const hasHindiWord = hasWord(hindiKeywords, lower);
 
   // Romanized Kannada / Kanglish cues
   const kannadaKeywords = [
     'nange', 'nanage', 'namage', 'nanna', 'jwara', 'kemmu', 'tale novu', 'mai novu',
     'hotte', 'novu', 'ide', 'agide', 'tumba', 'othu', 'neeru', 'bisi', 'aithu',
-    'swalpa', 'kudiyoke', 'malagoke', 'usiru', 'bedve', 'beku', 'yenu', 'madodu'
+    'swalpa', 'kudiyoke', 'malagoke', 'usiru', 'bedve', 'beku', 'yenu', 'madodu',
+    'nang', 'tali', 'thale', 'tale', 'nusatet', 'nusateta', 'novtidhe', 'noduvudinda',
+    'aguttade', 'baruttade', 'bekagide', 'gothilla', 'heli', 'hegidhe', 'yenagide'
   ];
-  const hasKannadaWord = kannadaKeywords.some((w) => lower.includes(w));
+  const hasKannadaWord = hasWord(kannadaKeywords, lower);
 
   if (hasKannadaWord) {
     return { language: 'Romanized Kannada (Kanglish)', script: 'Latin', isVernacular: true };
@@ -342,7 +348,12 @@ function analyzeClinicalQuery(rawText, langKey) {
   }
 
   // 7. Headache / Migraine (Pure)
-  if (text.includes('headache') || text.includes('migraine') || text.includes('sar dard') || text.includes('tale novu')) {
+  if (
+    text.includes('headache') || text.includes('migraine') || text.includes('sar dard') || text.includes('tale novu') ||
+    text.includes('sardard') || text.includes('talenovu') ||
+    ((text.includes('head') || text.includes('sar') || text.includes('tali') || text.includes('tale') || text.includes('thale')) &&
+     (text.includes('pain') || text.includes('paining') || text.includes('panining') || text.includes('panning') || text.includes('nusatet') || text.includes('nusateta') || text.includes('novtidhe') || text.includes('novu') || text.includes('dard') || text.includes('ache') || text.includes('hurting') || text.includes('throbbing')))
+  ) {
     return {
       condition: 'headache',
       title: 'Cephalea & Tension / Migraine Headache Management',
@@ -538,63 +549,83 @@ async function callQwenTokenLabIfAvailable(query, langMeta, ragContext) {
 
   const systemPrompt = `You are an expert clinical medical AI doctor on the Smart Telehealth Platform, powered by Qwen3.8-27B on AMD infrastructure.
 Language: ${langMeta.language}.
-${ragContext?.conditionTitle ? `Clinical Guideline Context: ${ragContext.conditionTitle}.` : ''}
-${ragContext?.contraindications ? `Strict Contraindications: ${ragContext.contraindications}.` : ''}
+${ragContext?.conditionTitle ? `Clinical Condition: ${ragContext.conditionTitle}.` : ''}
 
-Respond directly to the patient in 2 to 3 compassionate, medically rigorous sentences in ${langMeta.language}.
-Clearly state immediate home care steps, strict contraindications (such as avoiding NSAIDs/Aspirin if injury or bleeding risk), and emergency warning signs.`;
+Respond directly to the patient in 2 brief, compassionate, medically rigorous sentences in ${langMeta.language}. State immediate home care steps and key red flags.`;
 
-  try {
+  const executeCall = async (attempt = 1) => {
+    const startTime = Date.now();
+    console.log(`[TokenLab Qwen] Invoking ${model} (attempt ${attempt}) for "${query}" (${langMeta.language})...`);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25000);
+    const timeout = setTimeout(() => controller.abort(), 20000);
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: query },
-        ],
-        max_tokens: 220,
-        temperature: 0.1,
-        reasoning_effort: 'none',
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: query },
+          ],
+          max_tokens: 75,
+          temperature: 0.15,
+          reasoning_effort: 'none',
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
 
-    if (!res.ok) {
-      console.warn(`[TokenLab Qwen] HTTP ${res.status}: ${await res.text()}`);
+      const elapsed = Date.now() - startTime;
+      if (!res.ok) {
+        const errorText = await res.text();
+        console.warn(`[TokenLab Qwen] HTTP ${res.status} (attempt ${attempt}) after ${elapsed}ms: ${errorText}`);
+        if (attempt === 1 && (res.status === 503 || res.status === 500 || res.status === 429)) {
+          await new Promise((r) => setTimeout(r, 1000));
+          return executeCall(2);
+        }
+        return null;
+      }
+
+      const json = await res.json();
+      const content = json?.choices?.[0]?.message?.content?.trim();
+      if (!content) {
+        console.warn(`[TokenLab Qwen] Empty content received (attempt ${attempt}) after ${elapsed}ms`);
+        return null;
+      }
+
+      console.log(`[TokenLab Qwen] Successfully received response in ${elapsed}ms from ${model}`);
+
+      return {
+        narrative: content,
+        condition_slug: ragContext?.condition_slug || ragContext?.condition || 'general',
+        condition_title: ragContext?.condition_title || ragContext?.conditionTitle || 'Clinical Assessment',
+        sections: ragContext?.sections || null,
+        followUps: ragContext?.followUps || [],
+        ragTelemetry: {
+          isRagRetrieved: true,
+          similarityScore: ragContext?.ragTelemetry?.similarityScore || 96,
+          contextSource: `AMD TokenLab (${model}) + Vector RAG`,
+          model: model,
+          provider: 'AMD TokenLab',
+        },
+      };
+    } catch (err) {
+      clearTimeout(timeout);
+      console.warn(`[TokenLab Qwen] Error (attempt ${attempt}) after ${Date.now() - startTime}ms:`, err.message);
+      if (attempt === 1) {
+        await new Promise((r) => setTimeout(r, 1000));
+        return executeCall(2);
+      }
       return null;
     }
+  };
 
-    const json = await res.json();
-    const content = json?.choices?.[0]?.message?.content?.trim();
-    if (!content) return null;
-
-    return {
-      narrative: content,
-      condition_slug: ragContext?.condition_slug || ragContext?.condition || 'general',
-      condition_title: ragContext?.condition_title || ragContext?.conditionTitle || 'Clinical Assessment',
-      sections: ragContext?.sections || null,
-      followUps: ragContext?.followUps || [],
-      ragTelemetry: {
-        isRagRetrieved: true,
-        similarityScore: ragContext?.ragTelemetry?.similarityScore || 96,
-        contextSource: `AMD TokenLab (${model}) + Vector RAG`,
-        model: model,
-        provider: 'AMD TokenLab',
-      },
-    };
-  } catch (err) {
-    console.warn('[TokenLab Qwen] Request notice:', err.message);
-    return null;
-  }
+  return executeCall(1);
 }
 
 /**
