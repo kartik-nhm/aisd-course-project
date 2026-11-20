@@ -76,10 +76,10 @@ const {
 const room = createConsultationRoom({
   patientPhone: '+919999999999',
   doctorEmail: 'dr.smith@telehealth.local',
-  jitsiDomain: 'meet.jit.si',
+  jitsiDomain: 'meet.codequantum.in',
 });
 assert(room.meetingUuid.length > 0);
-assert(room.roomUrl.startsWith('https://meet.jit.si/TeleHealth-'));
+assert(room.roomUrl.startsWith('https://meet.codequantum.in/TeleHealth-'));
 console.log('✓ createConsultationRoom generates valid WebRTC consultation session.');
 
 DoctorAvailabilityRegistry.setAvailable('dr.smith@telehealth.local');

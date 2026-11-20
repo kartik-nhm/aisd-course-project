@@ -54,10 +54,10 @@ async function runMilestoneVerification() {
   const room = createConsultationRoom({
     patientPhone: '9876543210',
     doctorEmail: 'dr.priya@telehealth.org',
-    jitsiDomain: 'meet.jit.si',
+    jitsiDomain: 'meet.codequantum.in',
   });
   assert(room.meetingUuid, 'Room meetingUuid valid');
-  assert(room.roomUrl.includes('meet.jit.si'), 'Jitsi Meet URL generated');
+  assert(room.roomUrl.includes('meet.codequantum.in'), 'Jitsi Meet URL generated');
 
   DoctorAvailabilityRegistry.setAvailable('dr.priya@telehealth.org');
   assert.strictEqual(DoctorAvailabilityRegistry.isAvailable('dr.priya@telehealth.org'), true, 'Doctor marked online');

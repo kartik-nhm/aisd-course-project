@@ -24,7 +24,7 @@ const activeDoctorSessions = new Map();
 function createConsultationRoom({
   patientPhone,
   doctorEmail,
-  jitsiDomain = 'meet.jit.si',
+  jitsiDomain = process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.codequantum.in',
   customRoomId = null,
 }) {
   const roomId = customRoomId || `TeleHealth-${generateUuid().slice(0, 12)}`;

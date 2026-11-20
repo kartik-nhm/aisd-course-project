@@ -47,7 +47,7 @@ router.post('/room/create', async (req, res) => {
     const room = createConsultationRoom({
       patientPhone: patientPhone || req.auth?.phone || '9876543210',
       doctorEmail: doctorEmail || 'dr.priya@telehealth.org',
-      jitsiDomain: process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.jit.si',
+      jitsiDomain: process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.codequantum.in',
     });
 
     return res.json({ success: true, room });

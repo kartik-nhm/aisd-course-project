@@ -15,7 +15,7 @@ export default function RootLayout({ children }) {
     >
       <head>
         <Script
-          src="https://meet.jit.si/external_api.js"
+          src="https://meet.codequantum.in/external_api.js"
           strategy="beforeInteractive"
         />
       </head>
