@@ -9,7 +9,7 @@ const { classifyConsultationSeverity, SEVERITY_LEVELS } = require('./severityTri
 
 /**
  * End-to-end clinical consultation processing pipeline:
- * Audio Buffer -> AssemblyAI Transcript -> Gemini Entity Extraction -> Gemini/LangChain Severity Triage
+ * Audio Buffer -> Speech-to-Text -> TokenLab Qwen3.8-27B Extraction & Triage -> Electronic Health Record
  */
 async function processConsultationAudio({
   audioBuffer,
@@ -17,20 +17,39 @@ async function processConsultationAudio({
   assemblyAiBaseUrl,
   googleApiKey,
   geminiModel,
+  tokenlabApiKey,
+  tokenlabApiBase,
+  tokenlabModel,
+  transcript: inputTranscript,
 }) {
-  // Step 1: Speech-to-Text Transcription
+  // Step 1: Speech-to-Text Transcription (AssemblyAI or Session Dialogue Fallback)
   const transcriptionResult = await transcribeConsultationAudio(
     audioBuffer,
     assemblyAiApiKey,
-    assemblyAiBaseUrl
+    assemblyAiBaseUrl,
+    inputTranscript
   );
 
   const transcript = transcriptionResult.text;
 
-  // Step 2: Parallel Extraction of Entities and Triage Classification
+  // Step 2: Parallel Extraction of Entities and Triage Classification using TokenLab Qwen3.8-27B
   const [entities, triage] = await Promise.all([
-    extractClinicalEntities(transcript, googleApiKey, geminiModel),
-    classifyConsultationSeverity(transcript, googleApiKey, geminiModel),
+    extractClinicalEntities({
+      transcript,
+      apiKey: googleApiKey,
+      model: geminiModel,
+      tokenlabApiKey: tokenlabApiKey || process.env.TOKENLAB_API_KEY,
+      tokenlabApiBase,
+      tokenlabModel,
+    }),
+    classifyConsultationSeverity({
+      transcript,
+      apiKey: googleApiKey,
+      model: geminiModel,
+      tokenlabApiKey: tokenlabApiKey || process.env.TOKENLAB_API_KEY,
+      tokenlabApiBase,
+      tokenlabModel,
+    }),
   ]);
 
   return {

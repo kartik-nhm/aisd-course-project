@@ -235,53 +235,130 @@ function heuristicClinicalExtraction(transcript) {
 }
 
 /**
- * Extracts structured clinical entities using Google Gemini GenAI
- * with automatic fallback to heuristic clinical parser if API key is not configured.
+ * Extracts structured clinical entities using AMD TokenLab Qwen3.8-27B (same LLM key as Chatbot)
  */
-async function extractClinicalEntities({ transcript, apiKey, model = 'gemini-2.5-flash' }) {
-  if (!apiKey) {
-    return heuristicClinicalExtraction(transcript);
-  }
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-
-  const payload = {
-    contents: [
-      {
-        parts: [
-          { text: CLINICAL_PROMPT },
-          { text: `TRANSCRIPT:\n${transcript}` },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.1, // High precision, minimal hallucination
-      topP: 0.8,
-    },
-  };
+async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
+  if (!tokenlabApiKey) return null;
+  const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
 
   try {
-    const response = await fetch(endpoint, {
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: {
+        'Authorization': `Bearer ${tokenlabApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: model,
+        messages: [
+          { role: 'system', content: CLINICAL_PROMPT },
+          { role: 'user', content: `TRANSCRIPT:\n${transcript}` },
+        ],
+        max_tokens: 500,
+        temperature: 0.1,
+        reasoning_effort: 'none',
+      }),
+      signal: controller.signal,
     });
+    clearTimeout(timeout);
 
-    if (!response.ok) {
-      console.warn(`[ClinicalScribe] Gemini API HTTP ${response.status}. Using heuristic extraction fallback.`);
-      return heuristicClinicalExtraction(transcript);
+    if (!res.ok) {
+      console.warn(`[ClinicalScribe] TokenLab HTTP ${res.status}. Falling back.`);
+      return null;
     }
 
-    const json = await response.json();
-    const rawCandidate = json.candidates?.[0]?.content?.parts?.[0]?.text;
-    const cleanedJson = extractJson(rawCandidate);
-    const parsed = JSON.parse(cleanedJson);
+    const json = await res.json();
+    const content = (json?.choices?.[0]?.message?.content || '').trim();
+    if (!content) return null;
 
+    const cleanedJson = extractJson(content);
+    const parsed = JSON.parse(cleanedJson);
+    console.log(`[ClinicalScribe] Successfully extracted clinical entities via TokenLab ${model}`);
     return normalizeClinicalData(parsed);
-  } catch (error) {
-    console.warn('[ClinicalScribe] Gemini API extraction failed:', error.message, '- Using fallback.');
-    return heuristicClinicalExtraction(transcript);
+  } catch (err) {
+    clearTimeout(timeout);
+    console.warn('[ClinicalScribe] TokenLab extraction error:', err.message);
+    return null;
   }
+}
+
+/**
+ * Extracts structured clinical entities.
+ * Priority:
+ * 1. AMD TokenLab Qwen3.8-27B (using TOKENLAB_API_KEY from chat)
+ * 2. Google Gemini GenAI (if GOOGLE_API_KEY configured)
+ * 3. Rule-based heuristic clinical parser (100% offline fallback)
+ */
+async function extractClinicalEntities(firstArg, secondArg, thirdArg) {
+  let transcript = '';
+  let apiKey = null;
+  let model = 'gemini-2.5-flash';
+  let tokenlabApiKey = process.env.TOKENLAB_API_KEY || 'tl-82f27ac67687de9b8780859eb27629f23e8181fa745b834f';
+  let tokenlabApiBase = process.env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1';
+  let tokenlabModel = process.env.TOKENLAB_MODEL || 'Qwen3.8-27B';
+
+  if (typeof firstArg === 'object' && firstArg !== null) {
+    transcript = firstArg.transcript || '';
+    apiKey = firstArg.apiKey || firstArg.googleApiKey;
+    model = firstArg.model || firstArg.geminiModel || model;
+    if (firstArg.tokenlabApiKey) tokenlabApiKey = firstArg.tokenlabApiKey;
+    if (firstArg.tokenlabApiBase) tokenlabApiBase = firstArg.tokenlabApiBase;
+    if (firstArg.tokenlabModel) tokenlabModel = firstArg.tokenlabModel;
+  } else {
+    transcript = String(firstArg || '');
+    apiKey = secondArg;
+    if (thirdArg) model = thirdArg;
+  }
+
+  // 1. Primary: Use AMD TokenLab Qwen3.8-27B (the chat engine)
+  if (tokenlabApiKey) {
+    try {
+      const qwenResult = await extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase, tokenlabModel);
+      if (qwenResult && qwenResult.symptoms && qwenResult.symptoms.length > 0) {
+        return qwenResult;
+      }
+    } catch (_tlErr) {}
+  }
+
+  // 2. Secondary: Google Gemini (if GOOGLE_API_KEY is configured)
+  if (apiKey) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const payload = {
+      contents: [
+        {
+          parts: [
+            { text: CLINICAL_PROMPT },
+            { text: `TRANSCRIPT:\n${transcript}` },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        topP: 0.8,
+      },
+    };
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (response.ok) {
+        const json = await response.json();
+        const rawCandidate = json.candidates?.[0]?.content?.parts?.[0]?.text;
+        const cleanedJson = extractJson(rawCandidate);
+        const parsed = JSON.parse(cleanedJson);
+        return normalizeClinicalData(parsed);
+      }
+    } catch (_geminiErr) {}
+  }
+
+  // 3. Fallback: Fast deterministic heuristic clinical parser
+  return heuristicClinicalExtraction(transcript);
 }
 
 module.exports = {

@@ -81,57 +81,123 @@ function heuristicTriage(data) {
   };
 }
 
-async function classifyConsultationSeverity(input, apiKey, model = 'gemini-2.5-flash') {
-  const transcriptText = typeof input === 'object' && input !== null ? (input.transcript || JSON.stringify(input)) : String(input || '');
-
-  if (!apiKey) {
-    return heuristicTriage(input);
-  }
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-
-  const payload = {
-    contents: [
-      {
-        parts: [
-          { text: TRIAGE_PROMPT },
-          { text: `CONSULTATION DATA:\n${transcriptText}` },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-    },
-  };
+async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
+  if (!tokenlabApiKey) return null;
+  const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
 
   try {
-    const response = await fetch(endpoint, {
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: {
+        'Authorization': `Bearer ${tokenlabApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: model,
+        messages: [
+          { role: 'system', content: TRIAGE_PROMPT },
+          { role: 'user', content: `CONSULTATION DATA:\n${text}` },
+        ],
+        max_tokens: 150,
+        temperature: 0.1,
+        reasoning_effort: 'none',
+      }),
+      signal: controller.signal,
     });
+    clearTimeout(timeout);
 
-    if (!response.ok) {
-      return heuristicTriage(input);
-    }
-
-    const data = await response.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+    if (!res.ok) return null;
+    const data = await res.json();
+    const raw = data?.choices?.[0]?.message?.content || '';
     const parsed = parseTriageJson(raw);
-
     const validSeverity = Object.values(SEVERITY_LEVELS).includes(parsed.severity)
       ? parsed.severity
       : SEVERITY_LEVELS.MEDIUM;
 
     return {
       severity: validSeverity,
-      rationale: parsed.rationale || 'Clinical review completed',
+      rationale: parsed.rationale || 'Clinical review completed by Qwen NLU',
       recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : 24),
     };
-  } catch (err) {
-    console.error('[SeverityTriage] Error classifying consultation:', err.message);
-    return heuristicTriage(input);
+  } catch (_e) {
+    clearTimeout(timeout);
+    return null;
   }
+}
+
+async function classifyConsultationSeverity(input, apiKey, model = 'gemini-2.5-flash') {
+  let transcriptText = '';
+  let tokenlabApiKey = process.env.TOKENLAB_API_KEY || 'tl-82f27ac67687de9b8780859eb27629f23e8181fa745b834f';
+  let tokenlabApiBase = process.env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1';
+  let tokenlabModel = process.env.TOKENLAB_MODEL || 'Qwen3.8-27B';
+  let geminiKey = apiKey;
+
+  if (typeof input === 'object' && input !== null) {
+    transcriptText = input.transcript || JSON.stringify(input);
+    if (input.tokenlabApiKey) tokenlabApiKey = input.tokenlabApiKey;
+    if (input.tokenlabApiBase) tokenlabApiBase = input.tokenlabApiBase;
+    if (input.tokenlabModel) tokenlabModel = input.tokenlabModel;
+    if (input.apiKey || input.googleApiKey) geminiKey = input.apiKey || input.googleApiKey;
+  } else {
+    transcriptText = String(input || '');
+  }
+
+  // 1. Primary: Use AMD TokenLab Qwen3.8-27B (the chat engine)
+  if (tokenlabApiKey) {
+    try {
+      const qwenTriage = await classifyWithTokenLab(transcriptText, tokenlabApiKey, tokenlabApiBase, tokenlabModel);
+      if (qwenTriage && qwenTriage.severity) {
+        return qwenTriage;
+      }
+    } catch (_tlErr) {}
+  }
+
+  // 2. Secondary: Google Gemini (if configured)
+  if (geminiKey) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+    const payload = {
+      contents: [
+        {
+          parts: [
+            { text: TRIAGE_PROMPT },
+            { text: `CONSULTATION DATA:\n${transcriptText}` },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.1,
+      },
+    };
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        const raw = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        const parsed = parseTriageJson(raw);
+
+        const validSeverity = Object.values(SEVERITY_LEVELS).includes(parsed.severity)
+          ? parsed.severity
+          : SEVERITY_LEVELS.MEDIUM;
+
+        return {
+          severity: validSeverity,
+          rationale: parsed.rationale || 'Clinical review completed',
+          recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : 24),
+        };
+      }
+    } catch (_geminiErr) {}
+  }
+
+  // 3. Fallback: Fast deterministic heuristic triage
+  return heuristicTriage(input);
 }
 
 module.exports = {

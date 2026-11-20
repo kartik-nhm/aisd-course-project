@@ -149,6 +149,10 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
           assemblyAiBaseUrl: env.ASSEMBLYAI_BASE_URL,
           googleApiKey: env.GOOGLE_API_KEY,
           geminiModel: env.GEMINI_MODEL,
+          tokenlabApiKey: env.TOKENLAB_API_KEY,
+          tokenlabApiBase: env.TOKENLAB_API_BASE,
+          tokenlabModel: env.TOKENLAB_MODEL,
+          transcript: req.body?.transcript || req.query?.transcript || '',
         });
       } catch (aiError) {
         console.warn('[ConsultationRoute] Live STT fallback:', aiError.message);
