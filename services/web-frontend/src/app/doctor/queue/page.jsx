@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Header from '../../../components/Header';
 import {
   Stethoscope,
@@ -18,9 +18,14 @@ import {
   Download,
   Activity,
   Radio,
-  FileCheck2
+  FileCheck2,
+  ExternalLink,
+  Loader2,
+  Mic,
+  Square,
 } from 'lucide-react';
 import Link from 'next/link';
+import { JITSI_DOMAIN, BACKEND_BASE_URL } from '@/lib/runtime-config';
 
 export default function DoctorQueuePage() {
   const [isOnline, setIsOnline] = useState(true);
@@ -57,9 +62,21 @@ export default function DoctorQueuePage() {
   ]);
 
   const [activePatient, setActivePatient] = useState(queue[0]);
+  const [meetingId, setMeetingId] = useState('');
+  const [isConnectingCall, setIsConnectingCall] = useState(false);
   const [inCall, setInCall] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
   const [activeTab, setActiveTab] = useState('scribe'); // 'scribe' | 'rx'
+  const [recording, setRecording] = useState(false);
+
+  // Jitsi & Web Audio Recording Refs
+  const jitsiDocContainerRef = useRef(null);
+  const jitsiDocApiRef = useRef(null);
+  const localAudioTrackRef = useRef(null);
+  const remoteAudioTracksRef = useRef([]);
+  const mediaRecorderRef = useRef(null);
+  const recordingRef = useRef(false);
+  const audioChunksRef = useRef([]);
 
   // AI Scribe State
   const [transcript, setTranscript] = useState(
@@ -99,7 +116,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
   useEffect(() => {
     if (!isOnline) return;
     const interval = setInterval(() => {
-      fetch('http://localhost:8080/api/consultation/doctor-availability/heartbeat', {
+      fetch(`${BACKEND_BASE_URL}/api/consultation/doctor-availability/heartbeat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: doctorEmail }),
@@ -124,7 +141,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
     setIsOnline(next);
     try {
       await fetch(
-        `http://localhost:8080/api/consultation/doctor-availability/${next ? 'set' : 'unset'}`,
+        `${BACKEND_BASE_URL}/api/consultation/doctor-availability/${next ? 'set' : 'unset'}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -132,6 +149,239 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
         }
       );
     } catch (_e) {}
+  };
+
+  const connectCall = async () => {
+    setIsConnectingCall(true);
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/room/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patientPhone: activePatient.phone,
+          doctorEmail,
+        }),
+      });
+      const data = await res.json();
+      const roomId = data.room?.roomId || `TeleHealth-${activePatient.phone}-${Date.now().toString(36)}`;
+      setMeetingId(roomId);
+      setInCall(true);
+    } catch (_e) {
+      const fallbackId = `TeleHealth-${activePatient.phone}-${Date.now().toString(36)}`;
+      setMeetingId(fallbackId);
+      setInCall(true);
+    } finally {
+      setIsConnectingCall(false);
+    }
+  };
+
+  const disconnectCall = async () => {
+    setInCall(false);
+    if (recordingRef.current && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+    }
+    if (jitsiDocApiRef.current) {
+      try {
+        jitsiDocApiRef.current.dispose();
+      } catch (_e) {}
+    }
+  };
+
+  // Mount Jitsi Meet for Doctor
+  useEffect(() => {
+    if (!inCall || !meetingId) return;
+
+    let retryTimer = null;
+    let isDisposed = false;
+
+    const initDocJitsi = () => {
+      if (isDisposed) return;
+
+      if (window.JitsiMeetExternalAPI && jitsiDocContainerRef.current) {
+        jitsiDocContainerRef.current.innerHTML = '';
+        const cleanRoom = meetingId.replace(/[^a-zA-Z0-9_-]/g, '');
+
+        try {
+          const api = new window.JitsiMeetExternalAPI(JITSI_DOMAIN, {
+            roomName: cleanRoom,
+            width: '100%',
+            height: '100%',
+            parentNode: jitsiDocContainerRef.current,
+            userInfo: { displayName: doctorName },
+            configOverwrite: {
+              prejoinPageEnabled: false,
+              disableDeepLinking: true,
+              notifications: [],
+              startAudioOnly: false,
+              startWithAudioMuted: false,
+              startWithVideoMuted: false,
+            },
+            interfaceConfigOverwrite: {
+              TOOLBAR_BUTTONS: [
+                'microphone',
+                'camera',
+                'chat',
+                'desktop',
+                'hangup',
+                'tileview',
+              ],
+              SHOW_CONFERENCE_NAME: false,
+              SHOW_JITSI_WATERMARK: false,
+              SHOW_WATERMARK_FOR_GUESTS: false,
+              SHOW_POWERED_BY: false,
+              SHOW_PROMOTIONAL_CLOSE_PAGE: false,
+              APP_NAME: 'Smart Telehealth Doctor Hub',
+              HIDE_INVITE_MORE_HEADER: true,
+              DISABLE_JOIN_LEAVE_NOTIFICATIONS: true,
+              SHOW_CHROME_EXTENSION_BANNER: false,
+              RECENT_LIST_ENABLED: false,
+            },
+          });
+
+          jitsiDocApiRef.current = api;
+
+          api.addEventListeners({
+            audioTrackAdded: (trackEvent) => {
+              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
+                localAudioTrackRef.current = trackEvent.track;
+              } else if (trackEvent.track) {
+                remoteAudioTracksRef.current.push(trackEvent.track);
+              }
+            },
+            audioTrackRemoved: (trackEvent) => {
+              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
+                localAudioTrackRef.current = null;
+              } else if (trackEvent.track) {
+                const idx = remoteAudioTracksRef.current.indexOf(trackEvent.track);
+                if (idx > -1) remoteAudioTracksRef.current.splice(idx, 1);
+              }
+            },
+            videoConferenceLeft: async () => {
+              disconnectCall();
+            },
+            readyToClose: async () => {
+              disconnectCall();
+            },
+          });
+
+          jitsiDocContainerRef.current.api = api;
+
+          // Start doctor recording
+          startDocRecording();
+        } catch (err) {
+          console.error('[DoctorQueue] Jitsi init error:', err);
+        }
+      } else {
+        retryTimer = setTimeout(initDocJitsi, 200);
+      }
+    };
+
+    initDocJitsi();
+
+    return () => {
+      isDisposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (recordingRef.current && mediaRecorderRef.current) {
+        mediaRecorderRef.current.stop();
+      }
+      if (jitsiDocContainerRef.current?.api) {
+        try {
+          jitsiDocContainerRef.current.api.dispose();
+        } catch (_e) {}
+      }
+    };
+  }, [inCall, meetingId]);
+
+  const startDocRecording = async () => {
+    if (recordingRef.current) return;
+    audioChunksRef.current = [];
+
+    try {
+      let stream = null;
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) {
+          const audioContext = new AudioContextClass();
+          const destination = audioContext.createMediaStreamDestination();
+          let tracksConnected = 0;
+
+          if (localAudioTrackRef.current) {
+            const raw = typeof localAudioTrackRef.current.getTrack === 'function' ? localAudioTrackRef.current.getTrack() : localAudioTrackRef.current;
+            if (raw) {
+              const src = audioContext.createMediaStreamSource(new MediaStream([raw]));
+              src.connect(destination);
+              tracksConnected++;
+            }
+          }
+
+          remoteAudioTracksRef.current.forEach((t) => {
+            try {
+              const raw = typeof t.getTrack === 'function' ? t.getTrack() : t;
+              if (raw) {
+                const src = audioContext.createMediaStreamSource(new MediaStream([raw]));
+                src.connect(destination);
+                tracksConnected++;
+              }
+            } catch (_e) {}
+          });
+
+          if (tracksConnected > 0) stream = destination.stream;
+        }
+      } catch (_e) {}
+
+      if (!stream) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      const mimeType = 'audio/webm';
+      const recorder = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined });
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        setRecording(false);
+        recordingRef.current = false;
+        const blob = audioChunksRef.current.length > 0 ? new Blob(audioChunksRef.current, { type: mimeType }) : null;
+        if (blob) {
+          await uploadAndScribeAudio(blob);
+        }
+        stream.getTracks().forEach((t) => t.stop());
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(1000);
+      recordingRef.current = true;
+      setRecording(true);
+    } catch (_e) {
+      setRecording(false);
+      recordingRef.current = false;
+    }
+  };
+
+  const uploadAndScribeAudio = async (audioBlob) => {
+    setIsScribing(true);
+    try {
+      const formData = new FormData();
+      formData.append('audio', audioBlob, `doctor_call_${meetingId}.webm`);
+      formData.append('meetingUuid', meetingId);
+      formData.append('patientPhone', activePatient.phone);
+      formData.append('doctorEmail', doctorEmail);
+      formData.append('patientAllergies', activePatient.allergies);
+
+      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (data.clinicalData) setClinicalData(data.clinicalData);
+      if (data.triage) setTriage(data.triage);
+      if (data.transcript) setTranscript(data.transcript);
+    } catch (_e) {
+      // Fallback
+    } finally {
+      setIsScribing(false);
+    }
   };
 
   const runScribeExtraction = async () => {
@@ -317,7 +567,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                   <Video className="w-3.5 h-3.5 text-blue-400" />
-                  Telehealth WebRTC Consultation
+                  Live Jitsi Telehealth Consultation
                 </span>
                 {inCall && (
                   <span className="text-xs font-mono text-emerald-400 animate-pulse">
@@ -326,41 +576,81 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
                 )}
               </div>
 
-              <div className="h-44 bg-slate-950 rounded-xl border border-slate-800 flex flex-col items-center justify-center text-center p-4 relative overflow-hidden">
-                <div className="w-12 h-12 rounded-full bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400 mb-2">
-                  <User className="w-6 h-6" />
-                </div>
-                <div className="text-xs font-bold text-white">{activePatient.patientName}</div>
-                <div className="text-[11px] text-slate-400">Ph: {activePatient.phone}</div>
-
-                {inCall && (
-                  <div className="mt-2 text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-                    <Activity className="w-3 h-3 animate-pulse" />
-                    Web Audio Stream Active (Dual-Track 44.1 kHz)
+              {inCall ? (
+                <div className="space-y-3">
+                  <div className="w-full h-80 bg-black rounded-xl overflow-hidden border border-slate-800 relative shadow-inner">
+                    <div
+                      ref={jitsiDocContainerRef}
+                      className="w-full h-full bg-black"
+                      style={{ minHeight: '320px' }}
+                    />
                   </div>
-                )}
-              </div>
 
-              <div className="mt-4">
-                {!inCall ? (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-2 text-[11px] text-emerald-400">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Dual-Track Web Audio Active</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.open(
+                          `/consultation/live-call?meetingId=${meetingId}&role=doctor&phone=${activePatient.phone}&doctorEmail=${doctorEmail}&name=${encodeURIComponent(doctorName)}`,
+                          '_blank'
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300 border border-slate-700 flex items-center gap-1 transition"
+                      title="Open full screen live call window"
+                    >
+                      <ExternalLink className="w-3 h-3 text-blue-400" />
+                      <span>Fullscreen Studio</span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => setInCall(true)}
-                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2 transition"
-                  >
-                    <Video className="w-4 h-4" />
-                    Connect Consultation Call
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setInCall(false)}
+                    onClick={disconnectCall}
                     className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs shadow-lg shadow-rose-600/20 flex items-center justify-center gap-2 transition"
                   >
-                    Disconnect Call
+                    Disconnect Call & Extract Scribe Note
                   </button>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div>
+                  <div className="h-44 bg-slate-950 rounded-xl border border-slate-800 flex flex-col items-center justify-center text-center p-4 relative overflow-hidden">
+                    <div className="w-12 h-12 rounded-full bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-400 mb-2">
+                      <User className="w-6 h-6" />
+                    </div>
+                    <div className="text-xs font-bold text-white">{activePatient.patientName}</div>
+                    <div className="text-[11px] text-slate-400">Ph: {activePatient.phone} · Triage: {activePatient.triage}</div>
+                    <div className="mt-2 text-[10px] text-slate-400">
+                      Ready for encrypted WebRTC consultation
+                    </div>
+                  </div>
+
+                  <div className="mt-4 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      onClick={connectCall}
+                      disabled={isConnectingCall}
+                      className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2 transition disabled:opacity-60"
+                    >
+                      {isConnectingCall ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Generating Jitsi Room...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Video className="w-4 h-4" />
+                          <span>Connect Consultation Call</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

@@ -135,9 +135,9 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
  */
 router.post('/process-audio', upload.single('audio'), async (req, res) => {
   try {
-    const { meetingUuid, patientPhone, doctorEmail } = req.query;
-    const patientPh = String(patientPhone || req.body?.patientPhone || '9876543210').trim();
-    const docEmail = String(doctorEmail || req.body?.doctorEmail || req.auth?.email || 'dr.priya@telehealth.org').toLowerCase().trim();
+    const meetingUuid = String(req.query.meetingUuid || req.body?.meetingUuid || req.query.meetingId || req.body?.meetingId || `meet-${Date.now()}`).trim();
+    const patientPh = String(req.query.patientPhone || req.body?.patientPhone || req.query.phnumber || req.body?.phnumber || req.auth?.phone || '9876543210').trim();
+    const docEmail = String(req.query.doctorEmail || req.body?.doctorEmail || req.query.doctor_email || req.body?.doctor_email || req.auth?.email || 'dr.priya@telehealth.org').toLowerCase().trim();
 
     let scribeResult;
 
@@ -162,12 +162,12 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
         confidence: 0.94,
         clinicalData: {
           symptoms: ['Fever', 'Dry cough', 'General fatigue'],
-          diagnosis: ['Acute Viral Syndrome / Upper Respiratory Infection'],
+          diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
           prescription: [
-            { drug: 'Paracetamol', dosage: '650mg', frequency: 'TDS', duration: '3 days', instructions: 'After meals' },
-            { drug: 'Cetirizine', dosage: '10mg', frequency: 'OD', duration: '5 days', instructions: 'At bedtime' },
+            { medicine: 'Paracetamol', dosage: '650mg', frequency: 'TDS (Three times daily)', duration: '3 days', instructions: 'After meals' },
+            { medicine: 'Cetirizine', dosage: '10mg', frequency: 'OD (Once daily)', duration: '5 days', instructions: 'At bedtime' },
           ],
-          vitals: { bp: '120/80 mmHg', pulse: '76 bpm', spo2: '98%', temp: '100.4°F' },
+          vitals: { bloodPressure: '120/80 mmHg', pulse: '76 bpm', spo2: '98%', temperature: '100.4°F' },
           lifestyle_advice: ['Rest in a warm room', 'Warm saline gargles', 'Adequate fluid intake'],
           tests_recommended: ['CBC if fever exceeds 72 hours'],
           follow_up_plan: ['Follow up if symptoms persist in 3 days'],
@@ -175,6 +175,13 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
         triage: { severity: 'Medium', rationale: 'Mild fever with stable oxygenation', recommendedUrgencyHours: 24 },
         processedAt: new Date().toISOString(),
       };
+    }
+
+    // Cross-reference patient allergy profile if provided or on record
+    let allergyAnalysis = { hasConflict: false, conflicts: [] };
+    const patientAllergies = req.body?.patientAllergies || req.query?.patientAllergies || (await Patient.findOne({ phone: patientPh }))?.allergies || '';
+    if (patientAllergies && scribeResult.clinicalData?.prescription?.length > 0) {
+      allergyAnalysis = checkDrugAllergyConflict(patientAllergies, scribeResult.clinicalData.prescription);
     }
 
     // Save structured consultation note to DB
@@ -194,6 +201,7 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
       triage: scribeResult.triage,
       clinicalData: scribeResult.clinicalData,
       transcript: scribeResult.transcript,
+      allergyAnalysis,
     });
   } catch (error) {
     console.error('[ConsultationRoute] process-audio failed:', error);

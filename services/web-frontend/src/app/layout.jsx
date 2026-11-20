@@ -1,3 +1,4 @@
+import Script from 'next/script';
 import './globals.css';
 
 export const metadata = {
@@ -12,6 +13,12 @@ export default function RootLayout({ children }) {
       className="dark"
       style={{ backgroundColor: '#020617', color: '#f8fafc', colorScheme: 'dark' }}
     >
+      <head>
+        <Script
+          src="https://meet.jit.si/external_api.js"
+          strategy="beforeInteractive"
+        />
+      </head>
       <body
         className="antialiased bg-slate-950 text-slate-100"
         style={{
