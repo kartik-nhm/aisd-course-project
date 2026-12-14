@@ -6,6 +6,8 @@
  * Categorizes cases into: Low, Medium, High, Critical
  */
 
+const { fetchWithTimeout } = require('./speechToText');
+
 const SEVERITY_LEVELS = {
   LOW: 'Low',           // Minor ailments (cold, mild headache, simple abrasions)
   MEDIUM: 'Medium',     // Non-urgent conditions (rashes, controlled chronic issues, moderate aches)
@@ -84,11 +86,9 @@ function heuristicTriage(data) {
 async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
   if (!tokenlabApiKey) return null;
   const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${tokenlabApiKey}`,
@@ -104,9 +104,7 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
         temperature: 0.1,
         reasoning_effort: 'none',
       }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    }, 15000);
 
     if (!res.ok) return null;
     const data = await res.json();
@@ -122,24 +120,35 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
       recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : 24),
     };
   } catch (_e) {
-    clearTimeout(timeout);
     return null;
   }
 }
 
-async function classifyConsultationSeverity(input, apiKey, model = 'gemini-2.5-flash') {
+async function classifyConsultationSeverity(input, apiKeyArg, modelArg = 'gemini-2.5-flash') {
   let transcriptText = '';
-  let tokenlabApiKey = process.env.TOKENLAB_API_KEY || 'tl-82f27ac67687de9b8780859eb27629f23e8181fa745b834f';
+  let tokenlabApiKey = process.env.TOKENLAB_API_KEY || '';
   let tokenlabApiBase = process.env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1';
   let tokenlabModel = process.env.TOKENLAB_MODEL || 'Qwen3.8-27B';
-  let geminiKey = apiKey;
+  let geminiKey = apiKeyArg;
+  let geminiModel = modelArg || 'gemini-2.5-flash';
+  let fallbackData = input;
 
   if (typeof input === 'object' && input !== null) {
-    transcriptText = input.transcript || JSON.stringify(input);
-    if (input.tokenlabApiKey) tokenlabApiKey = input.tokenlabApiKey;
+    const hasEnvelope = 'transcript' in input || 'clinicalData' in input || 'apiKey' in input || 'googleApiKey' in input || 'tokenlabApiKey' in input;
+    if (hasEnvelope) {
+      const parts = [];
+      if (input.transcript) parts.push(String(input.transcript));
+      if (input.clinicalData) parts.push(JSON.stringify(input.clinicalData));
+      transcriptText = parts.join('\n') || JSON.stringify(input);
+      fallbackData = parts.length > 1 ? transcriptText : (input.clinicalData || input.transcript || input);
+    } else {
+      transcriptText = JSON.stringify(input);
+    }
+    if (input.tokenlabApiKey !== undefined) tokenlabApiKey = input.tokenlabApiKey;
     if (input.tokenlabApiBase) tokenlabApiBase = input.tokenlabApiBase;
     if (input.tokenlabModel) tokenlabModel = input.tokenlabModel;
     if (input.apiKey || input.googleApiKey) geminiKey = input.apiKey || input.googleApiKey;
+    if (input.model || input.geminiModel) geminiModel = input.model || input.geminiModel;
   } else {
     transcriptText = String(input || '');
   }
@@ -156,7 +165,7 @@ async function classifyConsultationSeverity(input, apiKey, model = 'gemini-2.5-f
 
   // 2. Secondary: Google Gemini (if configured)
   if (geminiKey) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`;
     const payload = {
       contents: [
         {
@@ -172,11 +181,11 @@ async function classifyConsultationSeverity(input, apiKey, model = 'gemini-2.5-f
     };
 
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
-      });
+      }, 15000);
 
       if (response.ok) {
         const data = await response.json();
@@ -197,7 +206,7 @@ async function classifyConsultationSeverity(input, apiKey, model = 'gemini-2.5-f
   }
 
   // 3. Fallback: Fast deterministic heuristic triage
-  return heuristicTriage(input);
+  return heuristicTriage(fallbackData);
 }
 
 module.exports = {

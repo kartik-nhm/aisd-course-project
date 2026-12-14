@@ -34,6 +34,16 @@ const consultationSummarySchema = new mongoose.Schema(
       follow_up_plan: { type: [String], default: [] },
     },
     datetime: { type: Date, default: Date.now, index: true },
+    isSigned: { type: Boolean, default: false },
+    signedAt: { type: Date, default: null },
+    doctorName: { type: String, default: '' },
+    doctorRegNumber: { type: String, default: '' },
+    clinicName: { type: String, default: '' },
+    allergyCheckStatus: {
+      type: String,
+      enum: ['SAFE', 'CONFLICT', 'OVERRIDDEN', 'UNCHECKED'],
+      default: 'UNCHECKED',
+    },
   },
   { timestamps: true }
 );

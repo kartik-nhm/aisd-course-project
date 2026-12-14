@@ -13,6 +13,7 @@
     "start:frontend": "cd services/web-frontend && npm run dev",
     "test": "node tests/verify_milestone_50.js && node tests/verify_modules.js",
     "test:milestone": "node tests/verify_milestone_50.js",
+    "test:milestone90": "node tests/verify_milestone_90.js",
     "seed": "node scripts/seed_demo_data.js"
   },
   "keywords": [

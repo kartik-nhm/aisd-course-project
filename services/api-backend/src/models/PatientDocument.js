@@ -6,6 +6,8 @@ const patientDocumentSchema = new mongoose.Schema(
     fileName: { type: String, required: true },
     fileType: { type: String, required: true },
     fileUrl: { type: String, required: true },
+    fileSize: { type: Number, default: 0 },
+    uploadedBy: { type: String, default: '' },
     uuid: { type: String, required: true, unique: true },
     uploadedAt: { type: Date, default: Date.now },
   },

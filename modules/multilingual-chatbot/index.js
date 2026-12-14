@@ -6,19 +6,23 @@
 const {
   CLINICAL_KNOWLEDGE_BASE,
   PROTOCOL_MAP,
+  MEDICAL_PROTOCOLS,
   normalizeQueryAndExtractEntities,
   retrieveClinicalVectorDocs,
   generateRAGResponse,
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
+  detectEmergencyIndicators,
 } = require('./vectorRAGEngine');
 
 module.exports = {
   CLINICAL_KNOWLEDGE_BASE,
   PROTOCOL_MAP,
+  MEDICAL_PROTOCOLS,
   normalizeQueryAndExtractEntities,
   retrieveClinicalVectorDocs,
   generateRAGResponse,
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
+  detectEmergencyIndicators,
 };

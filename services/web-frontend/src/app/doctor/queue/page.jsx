@@ -1,39 +1,168 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import Script from 'next/script';
+import { Client } from '@stomp/stompjs';
 import Header from '../../../components/Header';
 import {
   Stethoscope,
   Video,
-  Clock,
   User,
   AlertTriangle,
   CheckCircle2,
   Sparkles,
   FileText,
   ShieldCheck,
+  ShieldAlert,
   Plus,
   Trash2,
-  Send,
   Download,
-  Activity,
-  Radio,
   FileCheck2,
   ExternalLink,
   Loader2,
-  Mic,
-  Square,
+  PhoneIncoming,
+  PhoneOff,
+  XCircle,
 } from 'lucide-react';
-import Link from 'next/link';
-import { JITSI_DOMAIN, BACKEND_BASE_URL } from '@/lib/runtime-config';
+import {
+  JITSI_DOMAIN,
+  JITSI_EXTERNAL_API_URL,
+  BACKEND_BASE_URL,
+  WEBSOCKET_URL,
+} from '@/lib/runtime-config';
+import { useAuth } from '@/lib/auth-context';
+import {
+  checkScheduleXDrug,
+  validatePrescriptionItem,
+  STANDARD_FREQUENCIES,
+} from '@/lib/rx-safety';
+
+const DEFAULT_KARTIK_TRANSCRIPT = `Doctor: Good morning Kartik, what seems to be the trouble today?
+Patient: Doctor, I have had high fever, dry cough, and intense body aches for the last 3 days.
+Doctor: Any shortness of breath, chest tightness, or wheezing?
+Patient: No chest tightness, but I feel very weak and throat is scratchy.
+Doctor: Let me check your vitals. Temperature is 101.2 F, Blood Pressure is 122/80 mmHg, SpO2 is 98%, and pulse is 82 bpm.
+Doctor: Your chest sounds clear. This indicates an acute viral upper respiratory tract infection.
+Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at night for 5 days, and Saline Nasal Spray BD. Drink plenty of warm fluids and take rest.`;
+
+function buildInitialDraftForPatient(patient) {
+  if (!patient) {
+    return {
+      transcript: '',
+      clinicalData: {
+        symptoms: [],
+        diagnosis: [],
+        vitals: { bloodPressure: '120/80 mmHg', pulse: '78 bpm', temperature: '98.6°F', spo2: '98%' },
+        prescription: [],
+        lifestyle_advice: [],
+        tests_recommended: [],
+        follow_up_plan: [],
+      },
+      triage: { severity: 'Medium', rationale: 'Awaiting clinical assessment.', recommendedUrgencyHours: 24 },
+      consultationId: null,
+      prescriptionIssued: false,
+      meetingId: '',
+    };
+  }
+
+  if (patient.id === 'q-01') {
+    return {
+      transcript: DEFAULT_KARTIK_TRANSCRIPT,
+      clinicalData: {
+        symptoms: ['High fever (101.2°F)', 'Dry cough', 'Body aches', 'Scratchy throat', 'Fatigue'],
+        diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
+        vitals: { bloodPressure: '122/80 mmHg', pulse: '82 bpm', temperature: '101.2°F', spo2: '98%' },
+        prescription: [
+          { medicine: 'Paracetamol', dosage: '650mg', frequency: 'TDS (Three times daily)', duration: '3 days', instructions: 'After meals' },
+          { medicine: 'Cetirizine', dosage: '10mg', frequency: 'OD (Once daily)', duration: '5 days', instructions: 'At bedtime' },
+          { medicine: 'Saline Nasal Spray', dosage: '2 puffs', frequency: 'BD (Twice daily)', duration: '5 days', instructions: 'Both nostrils' },
+        ],
+        lifestyle_advice: ['Adequate hydration (3L/day)', 'Steam inhalation twice daily', 'Bed rest'],
+        tests_recommended: ['CBC & ESR if fever does not subside in 48 hours'],
+        follow_up_plan: ['Telehealth review in 3 days if symptoms persist'],
+      },
+      triage: {
+        severity: 'Medium',
+        rationale: 'Active symptomatic infection with stable hemodynamic markers; routine medical monitoring.',
+        recommendedUrgencyHours: 24,
+      },
+      consultationId: null,
+      prescriptionIssued: false,
+      meetingId: patient.meetingUuid || '',
+    };
+  }
+
+  return {
+    transcript: `Doctor: Hello ${patient.patientName}, what brings you in today?\nPatient: ${patient.complaint || 'Requesting teleconsultation evaluation.'}`,
+    clinicalData: {
+      symptoms: patient.complaint ? [patient.complaint] : ['General consultation'],
+      diagnosis: ['Pending clinical examination'],
+      vitals: { bloodPressure: '120/80 mmHg', pulse: '78 bpm', temperature: '98.6°F', spo2: '99%' },
+      prescription: [],
+      lifestyle_advice: ['Maintain adequate hydration and rest'],
+      tests_recommended: [],
+      follow_up_plan: ['Follow up if symptoms worsen'],
+    },
+    triage: {
+      severity: patient.triage || 'Low',
+      rationale: `Initial queue triage (${patient.triage || 'Low'}) for ${patient.complaint || 'consultation'}.`,
+      recommendedUrgencyHours: patient.triage === 'High' ? 4 : patient.triage === 'Medium' ? 24 : 48,
+    },
+    consultationId: null,
+    prescriptionIssued: false,
+    meetingId: patient.meetingUuid || '',
+  };
+}
+
+function matchStandardFrequency(freq, options) {
+  const raw = String(freq || '').trim();
+  if (!raw) return options[0]?.value || 'OD (Once daily)';
+  const exact = options.find((o) => o.value === raw);
+  if (exact) return exact.value;
+  const upper = raw.toUpperCase();
+  const codeMatch = options.find((o) => {
+    const code = o.value.split(/\s+/)[0].toUpperCase();
+    return upper === code || upper.includes(`(${code})`) || upper.startsWith(`${code} `);
+  });
+  return codeMatch ? codeMatch.value : raw;
+}
+
+function normalizeRxValidation(item) {
+  const result = typeof validatePrescriptionItem === 'function' ? validatePrescriptionItem(item) || {} : {};
+  const sxResult = typeof checkScheduleXDrug === 'function' ? checkScheduleXDrug(item?.medicine || item?.drug || '') : false;
+  const isScheduleX = Boolean(
+    result.isScheduleX ||
+    (typeof sxResult === 'object' ? sxResult?.isScheduleX || sxResult?.restricted : sxResult)
+  );
+  const errors = Array.isArray(result.errors) ? [...result.errors] : [];
+  const warnings = Array.isArray(result.warnings) ? [...result.warnings] : [];
+  if (!String(item?.medicine || '').trim() && !errors.some((e) => /name|medicine|blank/i.test(e))) {
+    errors.push('Medicine name is required');
+  }
+  const isValid = result.valid !== undefined
+    ? result.valid && errors.length === 0
+    : result.isValid !== undefined
+    ? result.isValid && errors.length === 0
+    : errors.length === 0;
+  return { isValid, isScheduleX, errors, warnings };
+}
 
 export default function DoctorQueuePage() {
+  const { user, token, authFetch } = useAuth() || {};
+
   const [isOnline, setIsOnline] = useState(true);
   const [doctorEmail, setDoctorEmail] = useState('dr.priya@telehealth.org');
   const [doctorName, setDoctorName] = useState('Dr. Priya Sharma, MD');
-  const [doctorSpecialty, setDoctorSpecialty] = useState('Cardiology & General Medicine');
-  const [doctorReg, setDoctorReg] = useState('MCI-54812');
-  const [clinicName, setClinicName] = useState('Apex Virtual Health Center');
+  const [doctorSpecialty] = useState('Cardiology & General Medicine');
+  const [doctorReg] = useState('MCI-54812');
+  const [clinicName] = useState('Apex Virtual Health Center');
+
+  useEffect(() => {
+    if (user?.email && user?.role === 'doctor') {
+      setDoctorEmail(user.email);
+      if (user.name) setDoctorName(user.name);
+    }
+  }, [user]);
 
   // Waiting Patients Queue
   const [queue, setQueue] = useState([
@@ -67,7 +196,12 @@ export default function DoctorQueuePage() {
   const [inCall, setInCall] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
   const [activeTab, setActiveTab] = useState('scribe'); // 'scribe' | 'rx'
-  const [recording, setRecording] = useState(false);
+  const [, setRecording] = useState(false);
+
+  // STOMP Signaling States
+  const [stompConnected, setStompConnected] = useState(false);
+  const [incomingCall, setIncomingCall] = useState(null);
+  const stompClientRef = useRef(null);
 
   // Jitsi & Web Audio Recording Refs
   const jitsiDocContainerRef = useRef(null);
@@ -77,53 +211,231 @@ export default function DoctorQueuePage() {
   const mediaRecorderRef = useRef(null);
   const recordingRef = useRef(false);
   const audioChunksRef = useRef([]);
+  const hasEndedRef = useRef(false);
+  const patientDraftsRef = useRef({});
 
-  // AI Scribe State
-  const [transcript, setTranscript] = useState(
-    `Doctor: Good morning Kartik, what seems to be the trouble today?
-Patient: Doctor, I have had high fever, dry cough, and intense body aches for the last 3 days.
-Doctor: Any shortness of breath, chest tightness, or wheezing?
-Patient: No chest tightness, but I feel very weak and throat is scratchy.
-Doctor: Let me check your vitals. Temperature is 101.2 F, Blood Pressure is 122/80 mmHg, SpO2 is 98%, and pulse is 82 bpm.
-Doctor: Your chest sounds clear. This indicates an acute viral upper respiratory tract infection.
-Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at night for 5 days, and Saline Nasal Spray BD. Drink plenty of warm fluids and take rest.`
-  );
-
-  const [clinicalData, setClinicalData] = useState({
-    symptoms: ['High fever (101.2°F)', 'Dry cough', 'Body aches', 'Scratchy throat', 'Fatigue'],
-    diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
-    vitals: { bloodPressure: '122/80 mmHg', pulse: '82 bpm', temperature: '101.2°F', spo2: '98%' },
-    prescription: [
-      { medicine: 'Paracetamol', dosage: '650mg', frequency: 'TDS', duration: '3 days', instructions: 'After meals' },
-      { medicine: 'Cetirizine', dosage: '10mg', frequency: 'OD', duration: '5 days', instructions: 'At bedtime' },
-      { medicine: 'Saline Nasal Spray', dosage: '2 puffs', frequency: 'BD', duration: '5 days', instructions: 'Both nostrils' },
-    ],
-    lifestyle_advice: ['Adequate hydration (3L/day)', 'Steam inhalation twice daily', 'Bed rest'],
-    tests_recommended: ['CBC & ESR if fever does not subside in 48 hours'],
-    follow_up_plan: ['Telehealth review in 3 days if symptoms persist'],
-  });
-
-  const [triage, setTriage] = useState({
-    severity: 'Medium',
-    rationale: 'Active symptomatic infection with stable hemodynamic markers; routine medical monitoring.',
-    recommendedUrgencyHours: 24,
-  });
+  // AI Scribe & Rx State (initialized from active patient draft)
+  const initialDraft = buildInitialDraftForPatient(queue[0]);
+  const [transcript, setTranscript] = useState(initialDraft.transcript);
+  const [clinicalData, setClinicalData] = useState(initialDraft.clinicalData);
+  const [triage, setTriage] = useState(initialDraft.triage);
+  const [consultationId, setConsultationId] = useState(null);
 
   const [isScribing, setIsScribing] = useState(false);
+  const [scribeError, setScribeError] = useState(null);
+  const [isIssuingRx, setIsIssuingRx] = useState(false);
+  const [rxError, setRxError] = useState(null);
   const [prescriptionIssued, setPrescriptionIssued] = useState(false);
+
+  // Dynamic Allergy & Rx Safety State
+  const [allergyAnalysis, setAllergyAnalysis] = useState({ hasConflict: false, criticalCount: 0, conflicts: [] });
+  const [isCheckingAllergies, setIsCheckingAllergies] = useState(false);
+  const [allergyOverrideChecked, setAllergyOverrideChecked] = useState(false);
+
+  const freqOptions = useMemo(
+    () =>
+      (STANDARD_FREQUENCIES || ['OD', 'BD', 'TDS', 'QID', 'SOS', 'HS', 'STAT']).map((f) =>
+        typeof f === 'string' ? { value: f, label: f } : { value: f.value || f.code || f.label, label: f.label || f.value }
+      ),
+    []
+  );
+
+  // Switch active patient cleanly without leaking previous patient's transcript/Rx
+  const handleSelectPatient = (nextPatient) => {
+    if (!nextPatient || nextPatient.id === activePatient?.id) return;
+
+    if (activePatient?.id) {
+      patientDraftsRef.current[activePatient.id] = {
+        transcript,
+        clinicalData,
+        triage,
+        consultationId,
+        prescriptionIssued,
+        meetingId,
+      };
+    }
+
+    const nextDraft = patientDraftsRef.current[nextPatient.id] || buildInitialDraftForPatient(nextPatient);
+    setActivePatient(nextPatient);
+    setTranscript(nextDraft.transcript);
+    setClinicalData(nextDraft.clinicalData);
+    setTriage(nextDraft.triage);
+    setConsultationId(nextDraft.consultationId || null);
+    setPrescriptionIssued(Boolean(nextDraft.prescriptionIssued));
+    setMeetingId(nextDraft.meetingId || '');
+    setAllergyOverrideChecked(false);
+    setScribeError(null);
+    setRxError(null);
+  };
+
+  // Dynamic Drug-Allergy Cross-Check whenever prescription or active patient changes
+  useEffect(() => {
+    setAllergyOverrideChecked(false);
+    const meds = (clinicalData.prescription || []).filter((p) => String(p?.medicine || '').trim());
+    if (!activePatient?.allergies || meds.length === 0) {
+      setAllergyAnalysis({ hasConflict: false, criticalCount: 0, conflicts: [] });
+      return;
+    }
+
+    let cancelled = false;
+    setIsCheckingAllergies(true);
+    fetch(`${BACKEND_BASE_URL}/api/consultation/check-allergy-conflict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        patientAllergies: activePatient.allergies,
+        prescribedMedicines: meds,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => {
+        if (!cancelled) {
+          setAllergyAnalysis({
+            hasConflict: Boolean(data.hasConflict),
+            criticalCount: data.criticalCount || 0,
+            conflicts: Array.isArray(data.conflicts) ? data.conflicts : [],
+          });
+        }
+      })
+      .catch(() => {
+        // Keep last state on transient error
+      })
+      .finally(() => {
+        if (!cancelled) setIsCheckingAllergies(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [clinicalData.prescription, activePatient?.id, activePatient?.allergies]);
+
+  // Live STOMP Signaling for Incoming Patient Calls & Queue Updates
+  useEffect(() => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null) || 'demo-doctor-token';
+    const handleIncomingCallPayload = (rawBody) => {
+      try {
+        const payload = JSON.parse(rawBody || '{}');
+        const resolvedRoomId = payload.roomId || payload.meeting_uuid || payload.meetingUuid || payload.meetingId;
+        if (!resolvedRoomId) return;
+
+        const phone = payload.patientPhone || payload.patient_phonenumber || '9876543210';
+        const callerName = payload.patientName || `Patient (${phone})`;
+        const callerAllergies = payload.allergies || payload.patientAllergies || 'None recorded';
+        const callerComplaint = payload.complaint || payload.scenario || 'Live incoming video consultation request';
+
+        const callerEntry = {
+          id: `live-${phone}-${resolvedRoomId}`,
+          patientName: callerName,
+          phone,
+          age: payload.age || 'Adult',
+          bloodType: payload.bloodType || 'N/A',
+          allergies: callerAllergies,
+          complaint: callerComplaint,
+          triage: payload.triage || 'Medium',
+          waitTime: 'Live Call',
+          meetingUuid: resolvedRoomId,
+        };
+
+        setQueue((prev) => {
+          const exists = prev.some((q) => q.phone === phone || q.meetingUuid === resolvedRoomId);
+          if (exists) {
+            return prev.map((q) => (q.phone === phone || q.meetingUuid === resolvedRoomId ? { ...q, ...callerEntry, id: q.id } : q));
+          }
+          return [callerEntry, ...prev];
+        });
+
+        setIncomingCall({
+          ...callerEntry,
+          roomId: resolvedRoomId,
+          roomUrl: payload.roomUrl || '',
+        });
+      } catch (_err) {}
+    };
+
+    const client = new Client({
+      brokerURL: WEBSOCKET_URL,
+      connectHeaders: {
+        token: authToken,
+        doctorEmail,
+      },
+      reconnectDelay: 5000,
+      heartbeatIncoming: 10000,
+      heartbeatOutgoing: 10000,
+      onConnect: () => {
+        setStompConnected(true);
+        client.subscribe('/user/queue/consultation/call-details', (msg) => handleIncomingCallPayload(msg.body));
+        client.subscribe('/topic/doctor/queue', (msg) => handleIncomingCallPayload(msg.body));
+        client.subscribe('/user/queue/videocall-details', (msg) => handleIncomingCallPayload(msg.body));
+      },
+      onDisconnect: () => setStompConnected(false),
+      onWebSocketClose: () => setStompConnected(false),
+    });
+
+    client.activate();
+    stompClientRef.current = client;
+
+    return () => {
+      client.deactivate();
+      stompClientRef.current = null;
+    };
+  }, [doctorEmail, token]);
+
+  const acceptIncomingCall = () => {
+    if (!incomingCall) return;
+    const matchedPatient = queue.find((q) => q.phone === incomingCall.phone || q.meetingUuid === incomingCall.roomId) || incomingCall;
+    handleSelectPatient(matchedPatient);
+    hasEndedRef.current = false;
+    setMeetingId(incomingCall.roomId);
+    setInCall(true);
+
+    if (stompClientRef.current?.connected) {
+      stompClientRef.current.publish({
+        destination: '/app/consultation/accept',
+        body: JSON.stringify({
+          roomId: incomingCall.roomId,
+          meetingUuid: incomingCall.roomId,
+          doctorEmail,
+          doctorName,
+          patientPhone: incomingCall.phone,
+          status: 'accepted',
+        }),
+      });
+    }
+    setIncomingCall(null);
+  };
+
+  const rejectIncomingCall = () => {
+    if (!incomingCall) return;
+    if (stompClientRef.current?.connected) {
+      stompClientRef.current.publish({
+        destination: '/app/consultation/reject',
+        body: JSON.stringify({
+          roomId: incomingCall.roomId,
+          meetingUuid: incomingCall.roomId,
+          doctorEmail,
+          doctorName,
+          patientPhone: incomingCall.phone,
+          status: 'rejected',
+          reason: 'Doctor declined or is currently with another patient',
+        }),
+      });
+    }
+    setIncomingCall(null);
+  };
 
   // Heartbeat sender
   useEffect(() => {
     if (!isOnline) return;
+    const doFetch = authFetch || fetch;
     const interval = setInterval(() => {
-      fetch(`${BACKEND_BASE_URL}/api/consultation/doctor-availability/heartbeat`, {
+      doFetch(`${BACKEND_BASE_URL}/api/consultation/doctor-availability/heartbeat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: doctorEmail }),
       }).catch(() => {});
     }, 30000); // 30s heartbeat
     return () => clearInterval(interval);
-  }, [isOnline, doctorEmail]);
+  }, [isOnline, doctorEmail, authFetch]);
 
   // Call timer
   useEffect(() => {
@@ -139,8 +451,9 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
   const toggleAvailability = async () => {
     const next = !isOnline;
     setIsOnline(next);
+    const doFetch = authFetch || fetch;
     try {
-      await fetch(
+      await doFetch(
         `${BACKEND_BASE_URL}/api/consultation/doctor-availability/${next ? 'set' : 'unset'}`,
         {
           method: 'POST',
@@ -152,6 +465,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
   };
 
   const connectCall = async () => {
+    hasEndedRef.current = false;
     setIsConnectingCall(true);
     try {
       const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/room/create`, {
@@ -176,8 +490,10 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
   };
 
   const disconnectCall = async () => {
+    if (hasEndedRef.current) return;
+    hasEndedRef.current = true;
     setInCall(false);
-    if (recordingRef.current && mediaRecorderRef.current) {
+    if (recordingRef.current && mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop();
     }
     if (jitsiDocApiRef.current) {
@@ -333,8 +649,11 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
 
-      const mimeType = 'audio/webm';
-      const recorder = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined });
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType = typeof MediaRecorder !== 'undefined'
+        ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ''
+        : '';
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
       };
@@ -342,8 +661,10 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
       recorder.onstop = async () => {
         setRecording(false);
         recordingRef.current = false;
-        const blob = audioChunksRef.current.length > 0 ? new Blob(audioChunksRef.current, { type: mimeType }) : null;
-        if (blob) {
+        const blob = audioChunksRef.current.length > 0
+          ? new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' })
+          : null;
+        if (blob && blob.size > 0) {
           await uploadAndScribeAudio(blob);
         }
         stream.getTracks().forEach((t) => t.stop());
@@ -361,24 +682,33 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
 
   const uploadAndScribeAudio = async (audioBlob) => {
     setIsScribing(true);
+    setScribeError(null);
     try {
       const formData = new FormData();
-      formData.append('audio', audioBlob, `doctor_call_${meetingId}.webm`);
-      formData.append('meetingUuid', meetingId);
+      formData.append('audio', audioBlob, `doctor_call_${meetingId || 'live'}.webm`);
+      formData.append('meetingUuid', meetingId || `meet-${Date.now()}`);
       formData.append('patientPhone', activePatient.phone);
       formData.append('doctorEmail', doctorEmail);
-      formData.append('patientAllergies', activePatient.allergies);
+      formData.append('patientAllergies', activePatient.allergies || '');
+      if (transcript) formData.append('transcript', transcript);
 
-      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
+      const doFetch = authFetch || fetch;
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
         method: 'POST',
         body: formData,
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Audio scribing failed (HTTP ${res.status})`);
+      }
       const data = await res.json();
       if (data.clinicalData) setClinicalData(data.clinicalData);
       if (data.triage) setTriage(data.triage);
       if (data.transcript) setTranscript(data.transcript);
-    } catch (_e) {
-      // Fallback
+      if (data.consultationId) setConsultationId(data.consultationId);
+      if (data.allergyAnalysis) setAllergyAnalysis(data.allergyAnalysis);
+    } catch (err) {
+      setScribeError(err.message || 'Failed to transcribe and extract clinical note from call audio.');
     } finally {
       setIsScribing(false);
     }
@@ -386,45 +716,105 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
 
   const runScribeExtraction = async () => {
     setIsScribing(true);
+    setScribeError(null);
     try {
-      const res = await fetch('http://localhost:8080/api/consultation/scribe/simulate', {
+      const doFetch = authFetch || fetch;
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           transcript,
           patientPhone: activePatient.phone,
+          patientAllergies: activePatient.allergies || '',
           doctorEmail,
         }),
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Clinical extraction failed (HTTP ${res.status})`);
+      }
       const data = await res.json();
       if (data.clinicalData) setClinicalData(data.clinicalData);
       if (data.triage) setTriage(data.triage);
-    } catch (_e) {
-      // Keep state
+      if (data.allergyAnalysis) setAllergyAnalysis(data.allergyAnalysis);
+    } catch (err) {
+      setScribeError(err.message || 'Unable to run clinical extraction. Check backend connectivity.');
     } finally {
       setIsScribing(false);
     }
   };
 
+  const rxRowValidations = useMemo(
+    () => (clinicalData.prescription || []).map((item) => normalizeRxValidation(item)),
+    [clinicalData.prescription]
+  );
+
+  const hasBlankOrInvalidRx = useMemo(
+    () =>
+      (clinicalData.prescription || []).length === 0 ||
+      rxRowValidations.some((v) => !v.isValid),
+    [clinicalData.prescription, rxRowValidations]
+  );
+
+  const hasScheduleXDrug = useMemo(
+    () => rxRowValidations.some((v) => v.isScheduleX),
+    [rxRowValidations]
+  );
+
+  const isPrescriptionBlocked =
+    hasBlankOrInvalidRx ||
+    hasScheduleXDrug ||
+    (allergyAnalysis.hasConflict && !allergyOverrideChecked);
+
+  const handleApplySafeAlternative = (drugToReplace, substituteDrug) => {
+    setClinicalData((prev) => ({
+      ...prev,
+      prescription: prev.prescription.map((rx) => {
+        if (String(rx.medicine || '').toLowerCase().includes(String(drugToReplace || '').toLowerCase())) {
+          return {
+            ...rx,
+            medicine: substituteDrug,
+            dosage: rx.dosage || '500mg',
+            frequency: rx.frequency || 'OD',
+            instructions: 'Allergy-safe alternative',
+          };
+        }
+        return rx;
+      }),
+    }));
+    setAllergyOverrideChecked(false);
+    setPrescriptionIssued(false);
+  };
+
   const handleAddMedicine = () => {
+    const hasBlankLast = (clinicalData.prescription || []).some((rx) => !String(rx.medicine || '').trim());
+    if (hasBlankLast) {
+      setRxError('Please enter a medicine name for the existing blank row before adding another.');
+      return;
+    }
+    setRxError(null);
+    setPrescriptionIssued(false);
     setClinicalData((prev) => ({
       ...prev,
       prescription: [
         ...prev.prescription,
-        { medicine: '', dosage: '500mg', frequency: 'OD', duration: '5 days', instructions: 'After meals' },
+        { medicine: '', dosage: '500mg', frequency: freqOptions[0]?.value || 'OD (Once daily)', duration: '5 days', instructions: 'After meals' },
       ],
     }));
   };
 
   const handleUpdateMedicine = (index, field, value) => {
+    setRxError(null);
+    setPrescriptionIssued(false);
     setClinicalData((prev) => {
-      const updated = [...prev.prescription];
-      updated[index][field] = value;
+      const updated = prev.prescription.map((item, i) => (i === index ? { ...item, [field]: value } : item));
       return { ...prev, prescription: updated };
     });
   };
 
   const handleRemoveMedicine = (index) => {
+    setRxError(null);
+    setPrescriptionIssued(false);
     setClinicalData((prev) => ({
       ...prev,
       prescription: prev.prescription.filter((_, i) => i !== index),
@@ -432,33 +822,66 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
   };
 
   const issuePrescription = async () => {
+    setRxError(null);
+    if (hasBlankOrInvalidRx) {
+      setRxError('Please fix blank or invalid prescription items before signing.');
+      return;
+    }
+    if (hasScheduleXDrug) {
+      setRxError('Schedule X controlled substances cannot be prescribed via teleconsultation per Telemedicine Practice Guidelines.');
+      return;
+    }
+    if (allergyAnalysis.hasConflict && !allergyOverrideChecked) {
+      setRxError('Unresolved drug-allergy conflict detected. Substitute the drug or check the clinical override confirmation.');
+      return;
+    }
+
+    setIsIssuingRx(true);
     try {
-      const res = await fetch('http://localhost:8080/api/consultation/save-note', {
+      const doFetch = authFetch || fetch;
+      const headers = { 'Content-Type': 'application/json' };
+      if (!authFetch && token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/save-note`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
+          consultationId: consultationId || undefined,
           patientPhone: activePatient.phone,
           doctorEmail,
-          meetingUuid: `meet-${Date.now()}`,
+          meetingUuid: meetingId || activePatient.meetingUuid || `meet-${Date.now()}`,
           clinicalData,
           triage,
           transcript,
+          allergyOverride: allergyAnalysis.hasConflict ? allergyOverrideChecked : false,
         }),
       });
-      const data = await res.json();
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || `Failed to save prescription (HTTP ${res.status})`);
+      }
+
+      const savedId = data.consultationId || consultationId;
+      if (savedId) setConsultationId(savedId);
       setPrescriptionIssued(true);
 
-      // Trigger PDF download from backend
-      if (data.consultationId) {
-        window.open(`http://localhost:8080/api/consultation/prescription/pdf/${data.consultationId}`, '_blank');
+      if (savedId) {
+        window.open(`${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${savedId}`, '_blank');
       }
-    } catch (_e) {
-      setPrescriptionIssued(true);
+    } catch (err) {
+      setPrescriptionIssued(false);
+      setRxError(err.message || 'Could not save and issue prescription. Please retry.');
+    } finally {
+      setIsIssuingRx(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+      <Script src={JITSI_EXTERNAL_API_URL} strategy="afterInteractive" />
       <Header />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-8">
@@ -496,6 +919,46 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
           </div>
         </div>
 
+        {/* Incoming Live STOMP Call Banner */}
+        {incomingCall && (
+          <div className="mt-6 p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0 animate-pulse">
+                <PhoneIncoming className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-emerald-300 uppercase tracking-wider">
+                  Incoming Live Telehealth Call
+                </div>
+                <div className="text-sm font-semibold text-white mt-0.5">
+                  {incomingCall.patientName} · Ph: {incomingCall.phone}
+                </div>
+                <div className="text-xs text-slate-300 mt-0.5">
+                  Allergies: <span className="text-amber-300 font-medium">{incomingCall.allergies}</span> · Room: <span className="font-mono">{incomingCall.roomId}</span>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={acceptIncomingCall}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm transition"
+              >
+                <Video className="w-3.5 h-3.5" />
+                Incoming Call — Answer &amp; Join
+              </button>
+              <button
+                type="button"
+                onClick={rejectIncomingCall}
+                className="px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-semibold text-xs flex items-center gap-1.5 transition"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                Decline
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Main Workspace Layout */}
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
           {/* Left Column (5 Cols): Patient Queue & Video Window */}
@@ -507,14 +970,16 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
                   <User className="w-4 h-4 text-blue-400" />
                   Live Patient Queue ({queue.length} waiting)
                 </h3>
-                <span className="text-[11px] font-mono text-emerald-400">STOMP Queue Active</span>
+                <span className={`text-[11px] font-mono ${stompConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {stompConnected ? 'STOMP Queue Live' : 'STOMP Connecting...'}
+                </span>
               </div>
 
               <div className="space-y-3">
                 {queue.map((item) => (
                   <div
                     key={item.id}
-                    onClick={() => setActivePatient(item)}
+                    onClick={() => handleSelectPatient(item)}
                     className={`p-3.5 rounded-xl border cursor-pointer transition ${
                       activePatient.id === item.id
                         ? 'border-blue-500 bg-blue-500/10'
@@ -657,8 +1122,8 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
           {/* Right Column (7 Cols): Dual-Tab AI Scribe & Prescription Composer */}
           <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden">
             {/* Tabs Header */}
-            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-900/60">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-b border-slate-800 bg-slate-900/60">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveTab('scribe')}
@@ -697,6 +1162,21 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
             {/* Tab 1: Live AI Clinical Scribing */}
             {activeTab === 'scribe' && (
               <div className="p-6 space-y-6 flex-1">
+                {scribeError && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>{scribeError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setScribeError(null)}
+                      className="text-rose-300 hover:text-white"
+                    >
+                      <XCircle className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
                 {/* Dialogue Transcript Stream */}
                 <div>
                   <div className="flex items-center justify-between mb-2">
@@ -778,14 +1258,99 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
             {/* Tab 2: Prescription Composer & Signer */}
             {activeTab === 'rx' && (
               <div className="p-6 space-y-6 flex-1">
-                {/* Allergy Check Warning */}
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                    <span>Cross-matching prescribed medications against patient allergy profile...</span>
+                {/* Dynamic Drug-Allergy Safety Engine Banner */}
+                {isCheckingAllergies ? (
+                  <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700 text-slate-300 text-xs flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
+                      <span>Cross-matching prescribed medications against {activePatient.patientName}&apos;s allergy profile...</span>
+                    </div>
+                    <span className="font-mono text-blue-400 font-bold">CHECKING</span>
                   </div>
-                  <span className="font-mono text-emerald-400 font-bold">ALLERGY CHECK SAFE</span>
-                </div>
+                ) : allergyAnalysis.hasConflict ? (
+                  <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold text-rose-300 uppercase tracking-wide">
+                            DRUG-ALLERGY CONFLICT DETECTED ({allergyAnalysis.conflicts.length})
+                          </div>
+                          <div className="text-[11px] text-rose-200/90 mt-0.5">
+                            Patient EHR Allergy: <strong>{activePatient.allergies}</strong>
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono px-2 py-0.5 rounded bg-rose-600/30 text-rose-200 border border-rose-500/40 font-bold shrink-0">
+                        SIGNING BLOCKED
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {allergyAnalysis.conflicts.map((conflict, cIdx) => (
+                        <div key={cIdx} className="p-2.5 rounded-lg bg-slate-950/80 border border-rose-500/30 space-y-2">
+                          <div>
+                            <strong className="text-rose-300">{conflict.drug}</strong> conflicts with{' '}
+                            <strong>{conflict.allergyMatch}</strong> ({conflict.risk} Risk) — {conflict.reason}
+                          </div>
+                          {conflict.recommendedAlternatives?.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-slate-400">1-Click Safe Alternative:</span>
+                              {conflict.recommendedAlternatives.map((alt, aIdx) => (
+                                <button
+                                  key={aIdx}
+                                  type="button"
+                                  onClick={() => handleApplySafeAlternative(conflict.drug, alt)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 transition"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Switch to {alt}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <label className="flex items-start gap-2 pt-2 border-t border-rose-500/30 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={allergyOverrideChecked}
+                        onChange={(e) => setAllergyOverrideChecked(e.target.checked)}
+                        className="mt-0.5 rounded border-rose-400 bg-slate-950 text-rose-500 focus:ring-rose-500"
+                      />
+                      <span className="text-[11px] text-rose-100">
+                        <strong>Clinical Override:</strong> I have evaluated the allergy risk, discussed alternatives with the patient, and accept clinical responsibility for issuing this prescription.
+                      </span>
+                    </label>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200 text-xs flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      <span>
+                        No drug-allergy conflicts found against <strong>{activePatient.allergies || 'None'}</strong>.
+                      </span>
+                    </div>
+                    <span className="font-mono text-emerald-400 font-bold">ALLERGY VERIFIED</span>
+                  </div>
+                )}
+
+                {/* Schedule X Telemedicine Restriction Banner */}
+                {hasScheduleXDrug && (
+                  <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="text-rose-300 block">
+                        Telemedicine Practice Guidelines Restriction: Schedule X Controlled Drug
+                      </strong>
+                      <span>
+                        Narcotic / psychotropic Schedule X drugs cannot be prescribed via teleconsultation. Remove or replace the flagged drug to sign this prescription.
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Medicine Items Editor */}
                 <div>
@@ -804,62 +1369,117 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
                   </div>
 
                   <div className="space-y-2.5">
-                    {clinicalData.prescription.map((rx, idx) => (
-                      <div key={idx} className="p-3 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-12 gap-2 items-center text-xs">
-                        <div className="col-span-4">
-                          <label className="text-[10px] text-slate-500 block mb-0.5">Drug Name</label>
-                          <input
-                            type="text"
-                            value={rx.medicine}
-                            onChange={(e) => handleUpdateMedicine(idx, 'medicine', e.target.value)}
-                            placeholder="Medicine name"
-                            className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
-                          />
+                    {clinicalData.prescription.map((rx, idx) => {
+                      const rowCheck = rxRowValidations[idx] || { isValid: true, isScheduleX: false, errors: [], warnings: [] };
+                      const matchedFreq = matchStandardFrequency(rx.frequency, freqOptions);
+                      const hasFreqMatch = freqOptions.some((f) => f.value === matchedFreq);
+                      return (
+                        <div
+                          key={idx}
+                          className={`p-3 rounded-xl bg-slate-950 border space-y-2 text-xs ${
+                            rowCheck.isScheduleX || !rowCheck.isValid
+                              ? 'border-rose-500/50'
+                              : 'border-slate-800'
+                          }`}
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <div className="sm:col-span-3">
+                              <label className="text-[10px] text-slate-500 block mb-0.5">Drug Name</label>
+                              <input
+                                type="text"
+                                value={rx.medicine}
+                                onChange={(e) => handleUpdateMedicine(idx, 'medicine', e.target.value)}
+                                placeholder="Medicine name"
+                                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="text-[10px] text-slate-500 block mb-0.5">Dosage</label>
+                              <input
+                                type="text"
+                                value={rx.dosage}
+                                onChange={(e) => handleUpdateMedicine(idx, 'dosage', e.target.value)}
+                                placeholder="650mg"
+                                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="text-[10px] text-slate-500 block mb-0.5">Frequency</label>
+                              <select
+                                value={matchedFreq}
+                                onChange={(e) => handleUpdateMedicine(idx, 'frequency', e.target.value)}
+                                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
+                              >
+                                {!hasFreqMatch && matchedFreq && (
+                                  <option value={matchedFreq}>{matchedFreq}</option>
+                                )}
+                                {freqOptions.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="text-[10px] text-slate-500 block mb-0.5">Duration</label>
+                              <input
+                                type="text"
+                                value={rx.duration}
+                                onChange={(e) => handleUpdateMedicine(idx, 'duration', e.target.value)}
+                                placeholder="3 days"
+                                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="text-[10px] text-slate-500 block mb-0.5">Instructions</label>
+                              <input
+                                type="text"
+                                value={rx.instructions || ''}
+                                onChange={(e) => handleUpdateMedicine(idx, 'instructions', e.target.value)}
+                                placeholder="After meals"
+                                className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
+                              />
+                            </div>
+                            <div className="sm:col-span-1 flex justify-end pt-3">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveMedicine(idx)}
+                                className="p-1.5 text-slate-500 hover:text-rose-400 transition"
+                                title="Remove medicine"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {(rowCheck.isScheduleX || rowCheck.errors.length > 0 || rowCheck.warnings.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              {rowCheck.isScheduleX && (
+                                <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold">
+                                  Schedule X Narcotic/Controlled — Prohibited via Telemedicine
+                                </span>
+                              )}
+                              {rowCheck.errors.map((errMsg, eIdx) => (
+                                <span key={`err-${eIdx}`} className="text-rose-400">
+                                  • {errMsg}
+                                </span>
+                              ))}
+                              {rowCheck.warnings.map((warnMsg, wIdx) => (
+                                <span key={`warn-${wIdx}`} className="text-amber-300">
+                                  • {warnMsg}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="col-span-2">
-                          <label className="text-[10px] text-slate-500 block mb-0.5">Dosage</label>
-                          <input
-                            type="text"
-                            value={rx.dosage}
-                            onChange={(e) => handleUpdateMedicine(idx, 'dosage', e.target.value)}
-                            placeholder="650mg"
-                            className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
-                          />
-                        </div>
-                        <div className="col-span-2">
-                          <label className="text-[10px] text-slate-500 block mb-0.5">Freq (OD/BD/TDS)</label>
-                          <select
-                            value={rx.frequency}
-                            onChange={(e) => handleUpdateMedicine(idx, 'frequency', e.target.value)}
-                            className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
-                          >
-                            <option value="OD">OD (Once daily)</option>
-                            <option value="BD">BD (Twice daily)</option>
-                            <option value="TDS">TDS (Three times)</option>
-                            <option value="SOS">SOS (As needed)</option>
-                          </select>
-                        </div>
-                        <div className="col-span-3">
-                          <label className="text-[10px] text-slate-500 block mb-0.5">Duration</label>
-                          <input
-                            type="text"
-                            value={rx.duration}
-                            onChange={(e) => handleUpdateMedicine(idx, 'duration', e.target.value)}
-                            placeholder="3 days"
-                            className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-white text-xs"
-                          />
-                        </div>
-                        <div className="col-span-1 flex justify-end pt-3">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveMedicine(idx)}
-                            className="p-1.5 text-slate-500 hover:text-rose-400 transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                      );
+                    })}
+
+                    {clinicalData.prescription.length === 0 && (
+                      <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400 text-center">
+                        No medications added yet. Click &ldquo;Add Medicine&rdquo; or run AI Clinical Extraction.
                       </div>
-                    ))}
+                    )}
                   </div>
                 </div>
 
@@ -871,7 +1491,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
                       Doctor Digital Signature Verified
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
-                      {doctorName} · Reg: {doctorReg} · Timestamp: {new Date().toLocaleTimeString()}
+                      {doctorName} · Reg: {doctorReg} · {activePatient.patientName}
                     </div>
                   </div>
                   <div className="w-8 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
@@ -879,22 +1499,41 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
                   </div>
                 </div>
 
+                {rxError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>{rxError}</span>
+                  </div>
+                )}
+
                 {/* Issue Prescription Button */}
-                <div className="pt-2 flex items-center justify-between">
+                <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
                   {prescriptionIssued ? (
                     <div className="text-xs text-emerald-400 font-semibold flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" />
                       Prescription signed, saved to EHR, and PDF compiled!
                     </div>
+                  ) : isPrescriptionBlocked ? (
+                    <div className="text-xs text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {hasScheduleXDrug
+                          ? 'Remove Schedule X drug to enable signing.'
+                          : allergyAnalysis.hasConflict && !allergyOverrideChecked
+                          ? 'Resolve allergy conflict or check override to sign.'
+                          : 'Add at least one valid medicine to sign.'}
+                      </span>
+                    </div>
                   ) : <div />}
 
                   <button
                     type="button"
+                    disabled={isPrescriptionBlocked || isIssuingRx}
                     onClick={issuePrescription}
-                    className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-semibold text-xs shadow-lg shadow-emerald-600/20 flex items-center gap-2 transition"
+                    className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs shadow-lg shadow-emerald-600/20 flex items-center gap-2 transition"
                   >
-                    <Download className="w-4 h-4" />
-                    Sign & Issue Prescription (PDF)
+                    {isIssuingRx ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                    {isIssuingRx ? 'Saving & Signing PDF...' : 'Sign & Issue Prescription (PDF)'}
                   </button>
                 </div>
               </div>

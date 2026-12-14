@@ -1,12 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import Script from 'next/script';
+import { Client } from '@stomp/stompjs';
 import Header from '../../../components/Header';
 import {
   Video,
-  VideoOff,
-  Mic,
-  MicOff,
   PhoneOff,
   Stethoscope,
   Sparkles,
@@ -14,23 +13,52 @@ import {
   AlertTriangle,
   Clock,
   User,
-  ArrowRight,
-  ShieldCheck,
   Activity,
   FileText,
   Plus,
   Trash2,
   Download,
-  AlertCircle,
-  RefreshCw,
   Edit3,
   ExternalLink,
   Loader2,
+  Radio,
 } from 'lucide-react';
 import Link from 'next/link';
-import { JITSI_DOMAIN, BACKEND_BASE_URL } from '@/lib/runtime-config';
+import {
+  JITSI_DOMAIN,
+  JITSI_EXTERNAL_API_URL,
+  BACKEND_BASE_URL,
+  WEBSOCKET_URL,
+} from '@/lib/runtime-config';
+import { useAuth } from '@/lib/auth-context';
+import {
+  checkScheduleXDrug,
+  validatePrescriptionItem,
+  STANDARD_FREQUENCIES,
+} from '@/lib/rx-safety';
+
+function normalizeRxCheck(item) {
+  const res = typeof validatePrescriptionItem === 'function' ? validatePrescriptionItem(item) || {} : {};
+  const sx = typeof checkScheduleXDrug === 'function' ? checkScheduleXDrug(item?.medicine || item?.drug || '') : false;
+  const isScheduleX = Boolean(
+    res.isScheduleX || (typeof sx === 'object' ? sx?.isScheduleX || sx?.restricted : sx)
+  );
+  const errors = Array.isArray(res.errors) ? [...res.errors] : [];
+  const warnings = Array.isArray(res.warnings) ? [...res.warnings] : [];
+  if (!String(item?.medicine || '').trim() && !errors.some((e) => /name|medicine|blank/i.test(e))) {
+    errors.push('Medicine name is required');
+  }
+  const isValid = res.valid !== undefined
+    ? res.valid && errors.length === 0
+    : res.isValid !== undefined
+    ? res.isValid && errors.length === 0
+    : errors.length === 0;
+  return { isValid, isScheduleX, errors, warnings };
+}
 
 export default function PatientConsultationPage() {
+  const { user, token, authFetch } = useAuth() || {};
+
   // Available Physicians
   const [doctors, setDoctors] = useState([
     {
@@ -132,8 +160,10 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
   const [callActive, setCallActive] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
+  const [callSignalStatus, setCallSignalStatus] = useState(null); // 'ringing' | 'accepted' | 'rejected' | null
+  const [callSignalMessage, setCallSignalMessage] = useState('');
 
-  // Jitsi & Web Audio Refs
+  // Jitsi, STOMP & Web Audio Refs
   const jitsiContainerRef = useRef(null);
   const jitsiApiRef = useRef(null);
   const localAudioTrackRef = useRef(null);
@@ -141,12 +171,15 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   const mediaRecorderRef = useRef(null);
   const recordingRef = useRef(false);
   const audioChunksRef = useRef([]);
+  const hasEndedRef = useRef(false);
+  const stompClientRef = useRef(null);
 
   // Scribe & Output States
   const [scribeProcessing, setScribeProcessing] = useState(false);
   const [consultationResult, setConsultationResult] = useState(null);
   const [savedConsultationId, setSavedConsultationId] = useState(null);
   const [pdfGenerating, setPdfGenerating] = useState(false);
+  const [medFormError, setMedFormError] = useState(null);
 
   // Prescription edit states in results
   const [newMedName, setNewMedName] = useState('');
@@ -155,6 +188,63 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   const [newMedDuration, setNewMedDuration] = useState('3 days');
   const [newMedInstructions, setNewMedInstructions] = useState('After meals');
   const [showAddMedForm, setShowAddMedForm] = useState(false);
+
+  const freqOptions = useMemo(
+    () =>
+      (STANDARD_FREQUENCIES || ['OD', 'BD', 'TDS', 'QID', 'SOS', 'HS', 'STAT']).map((f) =>
+        typeof f === 'string' ? { value: f, label: f } : { value: f.value || f.code || f.label, label: f.label || f.value }
+      ),
+    []
+  );
+
+  // Sync logged-in patient profile if present
+  useEffect(() => {
+    if (user?.role === 'patient') {
+      if (user.name) setPatientName(user.name);
+      if (user.phone) setPatientPhone(user.phone);
+    }
+  }, [user]);
+
+  // Live STOMP Signaling Client for Patient Call Invites & Doctor Response
+  useEffect(() => {
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null) || 'demo-patient-token';
+    const client = new Client({
+      brokerURL: WEBSOCKET_URL,
+      connectHeaders: {
+        token: authToken,
+        patientPhone,
+      },
+      reconnectDelay: 5000,
+      heartbeatIncoming: 10000,
+      heartbeatOutgoing: 10000,
+      onConnect: () => {
+        client.subscribe('/user/queue/consultation/call-response', (msg) => {
+          try {
+            const payload = JSON.parse(msg.body || '{}');
+            const status = String(payload.status || '').toLowerCase();
+            if (status === 'accepted') {
+              setCallSignalStatus('accepted');
+              setCallSignalMessage(`${payload.doctorName || selectedDoctor?.name || 'Physician'} accepted and is joining the room.`);
+            } else if (status === 'rejected' || status === 'declined') {
+              setCallSignalStatus('rejected');
+              setCallSignalMessage(payload.reason || 'Physician is currently unavailable. Please try another doctor.');
+            } else if (status === 'ringing') {
+              setCallSignalStatus('ringing');
+              setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'physician'}...`);
+            }
+          } catch (_err) {}
+        });
+      },
+    });
+
+    client.activate();
+    stompClientRef.current = client;
+
+    return () => {
+      client.deactivate();
+      stompClientRef.current = null;
+    };
+  }, [patientPhone, token, selectedDoctor?.name]);
 
   // Fetch doctors from backend
   useEffect(() => {
@@ -418,9 +508,20 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   }, [callActive, roomData]);
 
   const startCall = async () => {
+    hasEndedRef.current = false;
     setIsCreatingRoom(true);
+    setCallSignalStatus('ringing');
+    setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'attending physician'} via STOMP...`);
+
+    const fallbackRoomId = `TeleHealth-${Date.now().toString(36)}`;
+    let createdRoom = {
+      roomId: fallbackRoomId,
+      roomUrl: `https://${JITSI_DOMAIN}/${fallbackRoomId}`,
+    };
+
     try {
-      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/room/create`, {
+      const doFetch = authFetch || fetch;
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/room/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -428,21 +529,33 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
           doctorEmail: selectedDoctor?.email,
         }),
       });
-      const data = await res.json();
-      if (data.room?.roomId) {
-        setRoomData(data.room);
-      } else {
-        setRoomData({
-          roomId: `TeleHealth-${Date.now().toString(36)}`,
-          roomUrl: `https://${JITSI_DOMAIN}/TeleHealth-${Date.now().toString(36)}`,
-        });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.room?.roomId) {
+          createdRoom = data.room;
+        }
       }
     } catch (_e) {
-      setRoomData({
-        roomId: `TeleHealth-${Date.now().toString(36)}`,
-        roomUrl: `https://${JITSI_DOMAIN}/TeleHealth-${Date.now().toString(36)}`,
-      });
+      // Keep fallback room
     } finally {
+      setRoomData(createdRoom);
+
+      if (stompClientRef.current?.connected) {
+        stompClientRef.current.publish({
+          destination: '/app/consultation/create',
+          body: JSON.stringify({
+            doctorEmail: selectedDoctor?.email,
+            meetingUuid: createdRoom.roomId,
+            roomId: createdRoom.roomId,
+            roomUrl: createdRoom.roomUrl,
+            patientName,
+            patientPhone,
+            allergies,
+            scenario: selectedScenario?.id || selectedScenario?.title,
+          }),
+        });
+      }
+
       setIsCreatingRoom(false);
       setCallActive(true);
       setConsultationResult(null);
@@ -451,6 +564,8 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   };
 
   const endCallAndScribe = async () => {
+    if (hasEndedRef.current) return;
+    hasEndedRef.current = true;
     setCallActive(false);
     setScribeProcessing(true);
 
@@ -464,6 +579,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   const sendAudioForScribing = async (audioBlob) => {
     try {
       let data = null;
+      const doFetch = authFetch || fetch;
 
       if (audioBlob && audioBlob.size > 0) {
         const formData = new FormData();
@@ -474,17 +590,20 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
         formData.append('patientPhone', patientPhone);
         formData.append('doctorEmail', selectedDoctor.email);
         formData.append('patientAllergies', allergies);
+        formData.append('transcript', activeTranscript);
 
-        const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
+        const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
           method: 'POST',
           body: formData,
         });
-        data = await res.json();
+        if (res.ok) {
+          data = await res.json();
+        }
       }
 
       if (!data || !data.success) {
         // Fallback to text dialogue if audio recording was empty or skipped
-        const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
+        const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -494,27 +613,36 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
             transcript: activeTranscript,
           }),
         });
-        data = await res.json();
+        if (res.ok) {
+          data = await res.json();
+        }
+      }
+
+      if (!data) {
+        throw new Error('Unable to extract clinical note');
       }
 
       if (data?.consultationId) {
         setSavedConsultationId(data.consultationId);
       } else {
         // Persist to Electronic Health Record
-        const saveRes = await fetch(`${BACKEND_BASE_URL}/api/consultation/save-note`, {
+        const saveRes = await doFetch(`${BACKEND_BASE_URL}/api/consultation/save-note`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             patientPhone,
             doctorEmail: selectedDoctor.email,
+            meetingUuid: roomData?.roomId || `meet-${Date.now()}`,
             clinicalData: data.clinicalData,
             triage: data.triage,
             transcript: data.transcript || activeTranscript,
           }),
         });
-        const saveData = await saveRes.json();
-        if (saveData.consultationId) {
-          setSavedConsultationId(saveData.consultationId);
+        if (saveRes.ok) {
+          const saveData = await saveRes.json();
+          if (saveData.consultationId) {
+            setSavedConsultationId(saveData.consultationId);
+          }
         }
       }
 
@@ -543,8 +671,36 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
     }
   };
 
+  // Re-check allergy conflicts with backend safety engine
+  const recheckAllergies = async (updatedRx) => {
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/check-allergy-conflict`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patientAllergies: allergies,
+          prescribedMedicines: updatedRx,
+        }),
+      });
+      if (!res.ok) return;
+      const analysis = await res.json();
+      setConsultationResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              allergyAnalysis: {
+                hasConflict: Boolean(analysis.hasConflict),
+                criticalCount: analysis.criticalCount || 0,
+                conflicts: Array.isArray(analysis.conflicts) ? analysis.conflicts : [],
+              },
+            }
+          : prev
+      );
+    } catch (_e) {}
+  };
+
   // Safe substitution action
-  const handleApplySubstitute = (drugToReplace, substituteDrug) => {
+  const handleApplySubstitute = async (drugToReplace, substituteDrug) => {
     if (!consultationResult?.clinicalData?.prescription) return;
 
     const updatedRx = consultationResult.clinicalData.prescription.map((rx) => {
@@ -553,14 +709,13 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
           ...rx,
           medicine: substituteDrug,
           dosage: '500mg',
-          frequency: 'OD (Once daily)',
+          frequency: 'OD',
           instructions: '1 hour before food (Allergy Safe Alternative)',
         };
       }
       return rx;
     });
 
-    // Re-check allergy conflicts
     const updatedConflicts = consultationResult.allergyAnalysis?.conflicts?.filter(
       (c) => !c.drug.toLowerCase().includes(drugToReplace.toLowerCase())
     ) || [];
@@ -577,28 +732,40 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
         conflicts: updatedConflicts,
       },
     });
+    await recheckAllergies(updatedRx);
   };
 
-  // Remove medication
-  const handleRemoveMedication = (index) => {
+  // Remove medication + re-run allergy check
+  const handleRemoveMedication = async (index) => {
     const updated = [...consultationResult.clinicalData.prescription];
     updated.splice(index, 1);
     setConsultationResult({
       ...consultationResult,
       clinicalData: { ...consultationResult.clinicalData, prescription: updated },
     });
+    await recheckAllergies(updated);
   };
 
-  // Add medication
-  const handleAddMedication = () => {
-    if (!newMedName.trim()) return;
+  // Add medication + validate Schedule X / dosage + re-run allergy check
+  const handleAddMedication = async () => {
+    setMedFormError(null);
     const item = {
       medicine: newMedName.trim(),
-      dosage: newMedDose.trim() || 'Standard Dose',
+      dosage: newMedDose.trim() || '500mg',
       frequency: newMedFreq,
-      duration: newMedDuration,
-      instructions: newMedInstructions,
+      duration: newMedDuration.trim() || '3 days',
+      instructions: newMedInstructions.trim() || 'After meals',
     };
+    const check = normalizeRxCheck(item);
+    if (!check.isValid) {
+      setMedFormError(check.errors.join('. '));
+      return;
+    }
+    if (check.isScheduleX) {
+      setMedFormError(`Schedule X controlled drug ("${item.medicine}") is restricted in teleconsultations per Telemedicine Practice Guidelines.`);
+      return;
+    }
+
     const updated = [...(consultationResult.clinicalData.prescription || []), item];
     setConsultationResult({
       ...consultationResult,
@@ -606,18 +773,25 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
     });
     setNewMedName('');
     setNewMedDose('');
+    setNewMedDuration('3 days');
     setShowAddMedForm(false);
+    await recheckAllergies(updated);
+    if (check.warnings.length > 0) {
+      setMedFormError(check.warnings.join('. '));
+    }
   };
 
-  // Download PDF
+  // Download PDF (updates existing consultation in-place via consultationId when present)
   const handleDownloadPdf = async () => {
     setPdfGenerating(true);
     try {
-      // Re-save with latest modified prescription
-      const saveRes = await fetch('http://localhost:8080/api/consultation/save-note', {
+      const doFetch = authFetch || fetch;
+      const saveRes = await doFetch(`${BACKEND_BASE_URL}/api/consultation/save-note`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          consultationId: savedConsultationId || undefined,
+          meetingUuid: roomData?.roomId || undefined,
           patientPhone,
           doctorEmail: selectedDoctor.email,
           clinicalData: consultationResult.clinicalData,
@@ -625,16 +799,51 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
           transcript: activeTranscript,
         }),
       });
+      if (!saveRes.ok) {
+        throw new Error(`HTTP ${saveRes.status}`);
+      }
       const data = await saveRes.json();
       const cid = data.consultationId || savedConsultationId;
       if (cid) {
-        window.open(`http://localhost:8080/api/consultation/prescription/pdf/${cid}`, '_blank');
+        setSavedConsultationId(cid);
+        window.open(`${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${cid}`, '_blank');
       }
     } catch (_e) {
       alert('Could not compile PDF. Please verify backend service.');
     } finally {
       setPdfGenerating(false);
     }
+  };
+
+  // Multi-select allergy pill toggler & custom allergy adder
+  const activeAllergyTokens = useMemo(
+    () =>
+      String(allergies || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter((s) => s && s.toLowerCase() !== 'none'),
+    [allergies]
+  );
+
+  const toggleAllergyPill = (val) => {
+    if (val === 'None') {
+      setAllergies('None');
+      return;
+    }
+    const exists = activeAllergyTokens.some((t) => t.toLowerCase() === val.toLowerCase());
+    const next = exists
+      ? activeAllergyTokens.filter((t) => t.toLowerCase() !== val.toLowerCase())
+      : [...activeAllergyTokens, val];
+    setAllergies(next.length > 0 ? next.join(', ') : 'None');
+  };
+
+  const handleAddCustomAllergy = () => {
+    const trimmed = customAllergyInput.trim();
+    if (!trimmed) return;
+    if (!activeAllergyTokens.some((t) => t.toLowerCase() === trimmed.toLowerCase())) {
+      setAllergies([...activeAllergyTokens, trimmed].join(', '));
+    }
+    setCustomAllergyInput('');
   };
 
   const formatTimer = (seconds) => {
@@ -645,6 +854,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
+      <Script src={JITSI_EXTERNAL_API_URL} strategy="afterInteractive" />
       <Header />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
@@ -778,7 +988,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                 {/* Interactive Allergy Safety Profile */}
                 <div className="mt-5 pt-4 border-t border-slate-800/80">
                   <label className="block text-xs font-medium text-slate-300 mb-2">
-                    Known Drug Allergies (Module 3 Safety Cross-Check)
+                    Known Drug Allergies (Multi-Select · Module 3 Safety Cross-Check)
                   </label>
                   <div className="flex flex-wrap gap-2 mb-3">
                     {[
@@ -786,30 +996,52 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       { label: 'Sulfa Antibiotics', value: 'Sulfa' },
                       { label: 'NSAIDs (Ibuprofen/Aspirin)', value: 'NSAIDs' },
                       { label: 'No Known Allergies', value: 'None' },
-                    ].map((item) => (
-                      <button
-                        key={item.value}
-                        type="button"
-                        onClick={() => setAllergies(item.value)}
-                        className={`text-xs px-3 py-1.5 rounded-lg border transition ${
-                          allergies.includes(item.value)
-                            ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-medium'
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
+                    ].map((item) => {
+                      const isSelected =
+                        item.value === 'None'
+                          ? activeAllergyTokens.length === 0
+                          : activeAllergyTokens.some((t) => t.toLowerCase() === item.value.toLowerCase());
+                      return (
+                        <button
+                          key={item.value}
+                          type="button"
+                          onClick={() => toggleAllergyPill(item.value)}
+                          className={`text-xs px-3 py-1.5 rounded-lg border transition ${
+                            isSelected
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-medium'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <input
                       type="text"
-                      value={allergies}
-                      onChange={(e) => setAllergies(e.target.value)}
-                      placeholder="Type custom patient allergies..."
+                      value={customAllergyInput}
+                      onChange={(e) => setCustomAllergyInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomAllergy();
+                        }
+                      }}
+                      placeholder="Add custom allergy (e.g. Cephalosporins, Codeine)..."
                       className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white text-xs placeholder-slate-500 focus:outline-none focus:border-amber-500"
                     />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomAllergy}
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition"
+                    >
+                      Add Allergy
+                    </button>
+                  </div>
+                  <div className="mt-2 text-[11px] text-slate-400">
+                    Active Profile: <span className="text-amber-300 font-medium">{allergies || 'None'}</span>
                   </div>
                 </div>
               </div>
@@ -953,7 +1185,22 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
               </div>
 
               {/* Call Actions & Timer */}
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                {callSignalStatus && (
+                  <div
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 ${
+                      callSignalStatus === 'accepted'
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        : callSignalStatus === 'rejected'
+                        ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+                        : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    }`}
+                  >
+                    <Radio className="w-3.5 h-3.5 animate-pulse" />
+                    <span>{callSignalMessage || `Status: ${callSignalStatus}`}</span>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1140,59 +1387,82 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
 
                 {/* Add Medication Form */}
                 {showAddMedForm && (
-                  <div className="p-4 mb-3 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
-                    <div>
-                      <label className="block text-slate-400 mb-1">Drug Name</label>
-                      <input
-                        type="text"
-                        value={newMedName}
-                        onChange={(e) => setNewMedName(e.target.value)}
-                        placeholder="e.g. Dolo 650"
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
-                      />
+                  <div className="p-4 mb-3 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                      <div>
+                        <label className="block text-slate-400 mb-1">Drug Name</label>
+                        <input
+                          type="text"
+                          value={newMedName}
+                          onChange={(e) => setNewMedName(e.target.value)}
+                          placeholder="e.g. Paracetamol"
+                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Dosage</label>
+                        <input
+                          type="text"
+                          value={newMedDose}
+                          onChange={(e) => setNewMedDose(e.target.value)}
+                          placeholder="650mg"
+                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Frequency</label>
+                        <select
+                          value={newMedFreq}
+                          onChange={(e) => setNewMedFreq(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                        >
+                          {freqOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Duration</label>
+                        <input
+                          type="text"
+                          value={newMedDuration}
+                          onChange={(e) => setNewMedDuration(e.target.value)}
+                          placeholder="3 days"
+                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">Instructions</label>
+                        <input
+                          type="text"
+                          value={newMedInstructions}
+                          onChange={(e) => setNewMedInstructions(e.target.value)}
+                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <button
+                          type="button"
+                          onClick={handleAddMedication}
+                          className="w-full py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs transition"
+                        >
+                          Insert
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Dosage</label>
-                      <input
-                        type="text"
-                        value={newMedDose}
-                        onChange={(e) => setNewMedDose(e.target.value)}
-                        placeholder="650mg"
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Frequency</label>
-                      <input
-                        type="text"
-                        value={newMedFreq}
-                        onChange={(e) => setNewMedFreq(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-400 mb-1">Instructions</label>
-                      <input
-                        type="text"
-                        value={newMedInstructions}
-                        onChange={(e) => setNewMedInstructions(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <button
-                        type="button"
-                        onClick={handleAddMedication}
-                        className="w-full py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs transition"
-                      >
-                        Insert
-                      </button>
-                    </div>
+                    {medFormError && (
+                      <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2 flex items-center gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span>{medFormError}</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950">
-                  <table className="w-full text-left text-xs">
+                <div className="border border-slate-800 rounded-xl overflow-x-auto bg-slate-950">
+                  <table className="w-full text-left text-xs min-w-[640px]">
                     <thead className="bg-slate-900 border-b border-slate-800 text-slate-400">
                       <tr>
                         <th className="p-3">Medicine</th>
@@ -1204,25 +1474,42 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800 text-slate-200">
-                      {consultationResult.clinicalData?.prescription?.map((rx, idx) => (
-                        <tr key={idx} className="hover:bg-slate-900/40">
-                          <td className="p-3 font-medium text-white">{rx.medicine}</td>
-                          <td className="p-3">{rx.dosage}</td>
-                          <td className="p-3 text-blue-400">{rx.frequency}</td>
-                          <td className="p-3">{rx.duration}</td>
-                          <td className="p-3 text-slate-400">{rx.instructions}</td>
-                          <td className="p-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveMedication(idx)}
-                              className="text-slate-500 hover:text-rose-400 transition"
-                              title="Delete Item"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {consultationResult.clinicalData?.prescription?.map((rx, idx) => {
+                        const rowCheck = normalizeRxCheck(rx);
+                        return (
+                          <tr key={idx} className="hover:bg-slate-900/40">
+                            <td className="p-3 font-medium text-white">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span>{rx.medicine}</span>
+                                {rowCheck.isScheduleX && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold">
+                                    Schedule X Restricted
+                                  </span>
+                                )}
+                                {!rowCheck.isValid && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                    {rowCheck.errors[0]}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="p-3">{rx.dosage}</td>
+                            <td className="p-3 text-blue-400">{rx.frequency}</td>
+                            <td className="p-3">{rx.duration}</td>
+                            <td className="p-3 text-slate-400">{rx.instructions}</td>
+                            <td className="p-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveMedication(idx)}
+                                className="text-slate-500 hover:text-rose-400 transition"
+                                title="Delete Item"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

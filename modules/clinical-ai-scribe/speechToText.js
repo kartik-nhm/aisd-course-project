@@ -5,8 +5,24 @@
  * AssemblyAI REST API integration for conversational doctor-patient consultations.
  */
 
+const DEFAULT_FETCH_TIMEOUT_MS = 15000;
+const MAX_POLL_WAIT_MS = 30000;
+
+/**
+ * Performs a fetch() call bounded by an AbortController timeout.
+ */
+async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function uploadAudioBuffer(buffer, apiKey, baseUrl = 'https://api.assemblyai.com/v2') {
-  const response = await fetch(`${baseUrl}/upload`, {
+  const response = await fetchWithTimeout(`${baseUrl}/upload`, {
     method: 'POST',
     headers: {
       authorization: apiKey,
@@ -25,7 +41,7 @@ async function uploadAudioBuffer(buffer, apiKey, baseUrl = 'https://api.assembly
 }
 
 async function requestTranscription(uploadUrl, apiKey, baseUrl = 'https://api.assemblyai.com/v2') {
-  const response = await fetch(`${baseUrl}/transcript`, {
+  const response = await fetchWithTimeout(`${baseUrl}/transcript`, {
     method: 'POST',
     headers: {
       authorization: apiKey,
@@ -48,12 +64,29 @@ async function requestTranscription(uploadUrl, apiKey, baseUrl = 'https://api.as
   return data.id;
 }
 
-async function pollTranscriptResult(transcriptId, apiKey, baseUrl = 'https://api.assemblyai.com/v2', maxAttempts = 30, delayMs = 4000) {
+async function pollTranscriptResult(
+  transcriptId,
+  apiKey,
+  baseUrl = 'https://api.assemblyai.com/v2',
+  maxAttempts = 15,
+  delayMs = 2000,
+  maxWaitMs = MAX_POLL_WAIT_MS
+) {
+  const startedAt = Date.now();
+  const hardCapMs = Math.min(Number(maxWaitMs) || MAX_POLL_WAIT_MS, 45000);
+
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const response = await fetch(`${baseUrl}/transcript/${transcriptId}`, {
-      method: 'GET',
-      headers: { authorization: apiKey },
-    });
+    const remainingMs = hardCapMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) break;
+
+    const response = await fetchWithTimeout(
+      `${baseUrl}/transcript/${transcriptId}`,
+      {
+        method: 'GET',
+        headers: { authorization: apiKey },
+      },
+      Math.min(DEFAULT_FETCH_TIMEOUT_MS, remainingMs)
+    );
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
@@ -75,7 +108,9 @@ async function pollTranscriptResult(transcriptId, apiKey, baseUrl = 'https://api
       throw new Error(`AssemblyAI transcription error: ${data.error || 'Unknown transcription fault'}`);
     }
 
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    const nextRemainingMs = hardCapMs - (Date.now() - startedAt);
+    if (nextRemainingMs <= 0 || attempt + 1 >= maxAttempts) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, nextRemainingMs)));
   }
 
   throw new Error('AssemblyAI transcription timed out');
@@ -114,4 +149,5 @@ module.exports = {
   uploadAudioBuffer,
   requestTranscription,
   pollTranscriptResult,
+  fetchWithTimeout,
 };

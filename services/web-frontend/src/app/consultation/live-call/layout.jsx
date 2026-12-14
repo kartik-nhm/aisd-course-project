@@ -11,7 +11,7 @@ export default function LiveCallLayout({ children }) {
     <>
       <Script
         src={JITSI_EXTERNAL_API_URL}
-        strategy="beforeInteractive"
+        strategy="afterInteractive"
       />
       {children}
     </>

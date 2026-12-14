@@ -3,9 +3,9 @@
  * Entry Point: index.js
  */
 
-const { transcribeConsultationAudio } = require('./speechToText');
-const { extractClinicalEntities, normalizeClinicalData } = require('./entityExtractor');
-const { classifyConsultationSeverity, SEVERITY_LEVELS } = require('./severityTriage');
+const { transcribeConsultationAudio, fetchWithTimeout } = require('./speechToText');
+const { extractClinicalEntities, normalizeClinicalData, heuristicClinicalExtraction } = require('./entityExtractor');
+const { classifyConsultationSeverity, heuristicTriage, SEVERITY_LEVELS } = require('./severityTriage');
 
 /**
  * End-to-end clinical consultation processing pipeline:
@@ -66,6 +66,9 @@ module.exports = {
   transcribeConsultationAudio,
   extractClinicalEntities,
   normalizeClinicalData,
+  heuristicClinicalExtraction,
   classifyConsultationSeverity,
+  heuristicTriage,
+  fetchWithTimeout,
   SEVERITY_LEVELS,
 };

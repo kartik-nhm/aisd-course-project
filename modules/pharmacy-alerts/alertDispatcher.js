@@ -33,7 +33,7 @@ function broadcastStompAlert(stompBroker, alert) {
 
   const payload = {
     type: 'REGIONAL_SURGE_ALERT',
-    alertId: `alert-${alert.pincode}-${Date.now()}`,
+    alertId: alert.alertId || `alert-${alert.pincode}-${Date.now()}`,
     pincode: alert.pincode,
     condition: alert.condition,
     queryCount: alert.queryCount,

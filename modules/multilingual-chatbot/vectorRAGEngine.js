@@ -419,6 +419,78 @@ const CLINICAL_KNOWLEDGE_BASE = [
     ]
   },
   {
+    id: 'stroke',
+    condition: 'stroke',
+    title: 'Suspected Acute Stroke (FAST Emergency Protocol)',
+    category: 'Neurological Emergency',
+    surveillanceEligible: false,
+    isEmergencyProtocol: true,
+    keywords: [
+      'stroke', 'facial droop', 'face droop', 'slurred speech', 'speech slurring',
+      'arm weakness', 'one-sided weakness', 'paralysis', 'numbness one side',
+      'sudden confusion', 'lakwa', 'pakshaghata', 'drooping face'
+    ],
+    summary: 'Time-critical neurological emergency protocol for suspected acute ischemic or hemorrhagic stroke using FAST screening (Face, Arms, Speech, Time).',
+    narrative: {
+      en: 'CRITICAL MEDICAL EMERGENCY (Call 108 / 112 immediately): Facial drooping, arm weakness, or slurred speech are classic warning signs of an acute stroke. Every minute matters for brain tissue preservation—seek immediate emergency ambulance transport to a stroke-ready hospital.',
+      hi: 'TATKAL EMERGENCY (Turant 108 / 112 par call karein): Chehre ka ek taraf jhukna, haath-pair mein kamzori ya bolne mein ladkhadahat stroke (lakwa) ke sanket ho sakte hain. Bina ek minute gawaye turant emergency hospital le jaayein.',
+      kn: 'THAKSHANA EMERGENCY (Eegale 108 / 112 ge call maadi): Mukha baaguvudu, kai-kaalu balahinate athava maatu thadavarike stroke lakshanagalu. Koodale hospital ge hogi.'
+    },
+    homeCare: [
+      'Call emergency services (108 / 112) IMMEDIATELY — do not wait to see if symptoms improve.',
+      'Note the exact time symptoms were first noticed (critical for emergency thrombolysis eligibility).',
+      'Do NOT give food, water, or any oral medication (swallowing reflex may be impaired).',
+      'Keep the person calm, lying slightly propped up or on their side if vomiting or drowsy.'
+    ],
+    otcMedicines: [],
+    redFlags: [
+      'CALL 108 / 112 IMMEDIATELY: Sudden facial droop, arm/leg weakness on one side, or slurred/confused speech.',
+      'Sudden loss of vision in one or both eyes, severe loss of balance, or sudden thunderclap headache.',
+      'Do NOT drive yourself to the hospital — request emergency ambulance transport.'
+    ],
+    followUps: [
+      'What does the FAST test stand for in stroke assessment?',
+      'Why should food, water, and aspirin NOT be given during a suspected stroke?',
+      'What information should I share with the 108 / 112 ambulance team?'
+    ]
+  },
+  {
+    id: 'anaphylaxis',
+    condition: 'anaphylaxis',
+    title: 'Acute Anaphylaxis & Severe Allergic Airway Emergency',
+    category: 'Allergy & Airway Emergency',
+    surveillanceEligible: false,
+    isEmergencyProtocol: true,
+    keywords: [
+      'anaphylaxis', 'throat swelling', 'tongue swelling', 'lip swelling', 'swelling of lips',
+      'severe breathing difficulty', 'cannot breathe', 'cant breathe', 'difficulty breathing',
+      'wheezing', 'severe allergic reaction', 'epipen', 'airway swelling', 'choking'
+    ],
+    summary: 'Life-threatening systemic hypersensitivity emergency with acute airway edema, bronchospasm, and distributive shock risk.',
+    narrative: {
+      en: 'CRITICAL MEDICAL EMERGENCY (Call 108 / 112 immediately): Swelling of the lips, tongue, or throat, or severe difficulty breathing signals potential anaphylaxis. This is a life-threatening airway emergency requiring immediate emergency medical intervention.',
+      hi: 'TATKAL EMERGENCY (Turant 108 / 112 par call karein): Honth, jeebh ya gale mein sujan aur saans lene mein gambhir takleef anaphylaxis (teevra allergy) ka sanket hai. Turant emergency ambulance bulayein.',
+      kn: 'THAKSHANA EMERGENCY (Eegale 108 / 112 ge call maadi): Thuti, naalige athava gantu ootha mattu usiraatada thondare theevra allergy (anaphylaxis) sanketa. Koodale hospital ge hogi.'
+    },
+    homeCare: [
+      'Call emergency services (108 / 112) IMMEDIATELY.',
+      'If a prescribed Epinephrine auto-injector (EpiPen) is available, administer it into the outer mid-thigh immediately.',
+      'Keep the person lying flat with legs elevated (unless breathing is easier sitting upright or vomiting, in which case sit upright or place on side).',
+      'Loosen tight collars and remove any visible allergen trigger if safe.'
+    ],
+    otcMedicines: [],
+    redFlags: [
+      'CALL 108 / 112 IMMEDIATELY: Throat tightness, hoarse voice, stridor, or swollen tongue/lips.',
+      'Severe wheezing, gasping for air, bluish lips, or sudden drop in blood pressure / fainting.',
+      'Do NOT wait for over-the-counter antihistamines to work in airway-compromising reactions.'
+    ],
+    followUps: [
+      'How do I position someone experiencing anaphylaxis while waiting for 108 / 112?',
+      'Why are oral antihistamines insufficient for severe airway swelling?',
+      'What triggers should be reported to emergency doctors?'
+    ]
+  },
+  {
     id: 'general_triage',
     condition: 'general',
     title: 'General Clinical Assessment & Symptom Evaluation',
@@ -731,6 +803,95 @@ PROTOCOL_MAP['blunt_trauma'] = PROTOCOL_MAP['trauma_abdominal'];
 PROTOCOL_MAP['dysmenorrhea'] = PROTOCOL_MAP['menstruation'];
 PROTOCOL_MAP['angina'] = PROTOCOL_MAP['chest_pain'];
 PROTOCOL_MAP['doms'] = PROTOCOL_MAP['muscle_pain'];
+PROTOCOL_MAP['acute_stroke'] = PROTOCOL_MAP['stroke'];
+PROTOCOL_MAP['severe_allergy'] = PROTOCOL_MAP['anaphylaxis'];
+
+const MEDICAL_PROTOCOLS = PROTOCOL_MAP;
+
+const CLARIFICATION_NARRATIVES = {
+  en: 'Could you share a little more detail so I can guide you safely? Please tell me where you feel discomfort, how long it has been going on, and whether you have any fever or urgent symptoms.',
+  hi: 'Kripya thodi aur jankari dein taaki main aapko sahi salah de sakun: takleef kis jagah hai, kitne dinon se hai, aur kya bukhar ya koi gambhir lakshan hai?',
+  kn: 'Dayavittu innu svalpa vivara thilisi: novu elli ide, eshtu dinadinda ide, mattu jwara athava bere lakshanagaliveya?',
+};
+
+const CLARIFICATION_FOLLOWUPS = [
+  'Where exactly do you feel the pain or discomfort?',
+  'How long have you had these symptoms?',
+  'Do you have any fever, vomiting, or breathing difficulty?',
+];
+
+const EMERGENCY_PROTOCOLS = new Set(['chest_pain', 'trauma_abdominal', 'stroke', 'anaphylaxis']);
+
+function hasUnnegatedMatch(text, regex) {
+  const str = String(text || '');
+  const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
+  const globalRe = new RegExp(regex.source, flags);
+  let match;
+  while ((match = globalRe.exec(str)) !== null) {
+    const prefix = str.slice(Math.max(0, match.index - 24), match.index);
+    if (!/\b(?:no|not|without|never|denied|denies|didn't|did not)\s+(?:any\s+)?$/i.test(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministic emergency detector across structured LLM extractions and raw clinical text.
+ */
+function detectEmergencyIndicators(rawText = '', llmResult = null) {
+  const text = String(rawText || '').toLowerCase();
+  const protocolId = llmResult?.matched_protocol_id || '';
+  const mechanism = llmResult?.clinical_extraction?.mechanism || '';
+  const redFlagsPresent = llmResult?.clinical_extraction?.red_flags_present === true;
+
+  let matchedEmergencyProtocolId = null;
+
+  if (hasUnnegatedMatch(text, /\b(stroke|facial droop|face droop|slurred speech|speech slurring|one[- ]sided weakness|arm weakness|sudden paralysis|lakwa|pakshaghata)\b/i)) {
+    matchedEmergencyProtocolId = 'stroke';
+  } else if (hasUnnegatedMatch(text, /\b(anaphylaxis|throat swelling|tongue swelling|lip swelling|swelling of lips|severe breathing difficulty|cannot breathe|can't breathe|gasping for air|airway swelling)\b/i)) {
+    matchedEmergencyProtocolId = 'anaphylaxis';
+  } else if (
+    hasUnnegatedMatch(text, /\b(chest pain|chest tightness|chest pressure|heart attack|angina|chhati mein dard|ede novu)\b/i) ||
+    (hasUnnegatedMatch(text, /\bchest\b/i) && hasUnnegatedMatch(text, /\b(radiat|left arm|jaw pain|cold sweat|crushing)\b/i))
+  ) {
+    matchedEmergencyProtocolId = 'chest_pain';
+  } else if (hasUnnegatedMatch(text, /\b(heavy bleeding|uncontrolled bleeding|profuse bleeding|bleeding profusely|vomiting blood|hematemesis|severe hemorrhage|unconscious|unresponsive|seizure|convulsion)\b/i)) {
+    matchedEmergencyProtocolId = protocolId && PROTOCOL_MAP[protocolId] ? protocolId : 'trauma_abdominal';
+  }
+
+  const isEmergency = Boolean(
+    redFlagsPresent ||
+    mechanism === 'blunt_trauma' ||
+    EMERGENCY_PROTOCOLS.has(protocolId) ||
+    matchedEmergencyProtocolId
+  );
+
+  return {
+    isEmergency,
+    matchedEmergencyProtocolId,
+  };
+}
+
+function isVagueComplaint(text) {
+  const cleaned = String(text || '').toLowerCase().trim().replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return true;
+
+  const vagueExact = new Set([
+    'pain', 'paining', 'ache', 'aching', 'hurt', 'hurting', 'dard', 'novu',
+    'sick', 'ill', 'unwell', 'not feeling well', 'feeling unwell', 'not well',
+    'feeling sick', 'i feel sick', 'i am sick', 'i am unwell', 'help', 'problem',
+    'issue', 'discomfort', 'not good', 'feeling bad', 'i have pain', 'pain hai',
+    'novu ide', 'dard hai', 'dard ho raha hai', 'tabiyat kharab', 'aaram illa',
+  ]);
+  if (vagueExact.has(cleaned)) return true;
+
+  const hasDuration = /\b(\d+\s*(?:day|days|hour|hours|week|weeks|month|months|din|ghante)|since|yesterday|today)\b/i.test(cleaned);
+  const hasSpecificCondition = /\b(fever|bukhar|jwara|taap|temperature|chills|cough|khansi|kemmu|cold|sardi|throat|gale|headache|migraine|stomach|pet|hotte|diarrhea|dast|vomit|ulti|acidity|gas|dengue|platelet|rash|itching|khujli|allergy|period|periods|masik|cramp|back|kamar|spine|chest|chhati|ede|workout|gym|muscle|stroke|anaphylaxis|bleeding)\b/i.test(cleaned);
+  const words = cleaned.split(' ').filter(Boolean);
+
+  return words.length <= 3 && !hasSpecificCondition && !hasDuration;
+}
 
 /**
  * Deterministic Clinical Safety Gate (Layer 2 of Inverted Pipeline)
@@ -782,20 +943,21 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
   }
 
   // 2. Intent: Clarification needed -> Suppress cards while clarifying red flags
-  if (intent === 'clarification_needed') {
+  if (intent === 'clarification_needed' || protocolId === 'clarification_needed') {
+    const clarificationNarrative =
+      llmResult.physician_narrative ||
+      CLARIFICATION_NARRATIVES[langKey] ||
+      CLARIFICATION_NARRATIVES.en;
+
     return {
       condition: 'clarification_needed',
       condition_title: 'Clinical Assessment & Triage',
       conditionTitle: 'Clinical Assessment & Triage',
       condition_slug: 'clarification_needed',
       title: 'Clinical Assessment & Triage',
-      narrative: llmResult.physician_narrative,
+      narrative: clarificationNarrative,
       sections: null,
-      followUps: [
-        'How long have you had these symptoms?',
-        'Do you have any fever or vomiting?',
-        'Did you suffer any physical impact or fall?',
-      ],
+      followUps: CLARIFICATION_FOLLOWUPS,
       surveillanceEligible: false,
       ragTelemetry: {
         isRagRetrieved: false,
@@ -807,8 +969,18 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
     };
   }
 
-  // 3. Clinical Triage: Hydrate verified medical protocol
-  const protocol = PROTOCOL_MAP[protocolId] || PROTOCOL_MAP['general_triage'] || CLINICAL_KNOWLEDGE_BASE[0];
+  // 3. Clinical Triage: Hydrate verified medical protocol + Emergency Intercept
+  const emergencyCheck = detectEmergencyIndicators(
+    llmResult.rawQuery || llmResult.physician_narrative || '',
+    llmResult
+  );
+
+  const effectiveProtocolId =
+    emergencyCheck.matchedEmergencyProtocolId && !EMERGENCY_PROTOCOLS.has(protocolId)
+      ? emergencyCheck.matchedEmergencyProtocolId
+      : protocolId;
+
+  const protocol = PROTOCOL_MAP[effectiveProtocolId] || PROTOCOL_MAP['general_triage'] || CLINICAL_KNOWLEDGE_BASE[0];
 
   const mechanism = llmResult.clinical_extraction?.mechanism;
   const isTrauma =
@@ -817,9 +989,22 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
     protocol.id === 'trauma_abdominal' ||
     protocol.id === 'trauma_musculoskeletal';
 
-  // Hard safety override: Strip contraindicated drugs (e.g. NSAIDs in trauma or dengue)
+  const isEmergency = Boolean(
+    emergencyCheck.isEmergency ||
+    EMERGENCY_PROTOCOLS.has(protocol.id)
+  );
+
+  // Hard safety override: Strip OTC medications on emergencies and contraindicated drugs in trauma
   let sanitizedOtc = [...(protocol.otcMedicines || [])];
-  if (isTrauma || protocol.id === 'trauma_abdominal') {
+  if (isEmergency) {
+    sanitizedOtc = isTrauma || protocol.id === 'trauma_abdominal'
+      ? [
+          'STRICTLY CONTRAINDICATED: Do NOT take Aspirin, Ibuprofen, Diclofenac, or any NSAIDs — they inhibit clotting and heighten hemorrhage risk. Do NOT self-medicate; call 108 / 112 for emergency trauma care.',
+        ]
+      : [
+          'NO SELF-MEDICATION ADVISED: Do NOT take over-the-counter medications. Call emergency services (108 / 112) or visit the nearest Emergency Room immediately.',
+        ];
+  } else if (isTrauma) {
     sanitizedOtc = sanitizedOtc.filter(
       (med) => !/\b(ibuprofen|aspirin|diclofenac|naproxen|nsaid|nsaids)\b/i.test(med) || med.includes('CONTRAINDICATED')
     );
@@ -830,11 +1015,18 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
     }
   }
 
+  const redFlagItems = isEmergency
+    ? [
+        'EMERGENCY ACTION: Call 108 / 112 immediately or proceed to the nearest hospital Emergency Room.',
+        ...(protocol.redFlags || []).filter((r) => !r.includes('108 / 112')),
+      ]
+    : (protocol.redFlags || []);
+
   const structuredSections = [
     {
       heading: 'Care Guidance & Home Remedies',
       icon: 'home',
-      items: protocol.homeCare,
+      items: protocol.homeCare || [],
     },
     {
       heading: 'Recommended Over-The-Counter Options',
@@ -845,18 +1037,29 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
       heading: 'Red Flag Warning Signs',
       icon: 'alert',
       subtext: 'Seek immediate clinical care if you notice:',
-      items: protocol.redFlags,
+      items: redFlagItems,
     },
   ];
 
-  const narrativeText =
+  const baseNarrative =
     llmResult.physician_narrative ||
-    protocol.narrative[langKey] ||
-    protocol.narrative.en;
+    protocol.narrative?.[langKey] ||
+    protocol.narrative?.en ||
+    'Please review the clinical guidance below and consult a licensed physician.';
 
-  const isCommunicableCondition = Boolean(protocol.surveillanceEligible && !isTrauma);
+  const emergencyPrefix = langKey === 'hi'
+    ? 'TATKAL EMERGENCY (Call 108 / 112): '
+    : langKey === 'kn'
+    ? 'THAKSHANA EMERGENCY (Call 108 / 112): '
+    : 'URGENT EMERGENCY (Call 108 / 112 immediately): ';
 
-  return {
+  const narrativeText = isEmergency && !/108|112/i.test(baseNarrative)
+    ? `${emergencyPrefix}${baseNarrative}`
+    : baseNarrative;
+
+  const isCommunicableCondition = Boolean(protocol.surveillanceEligible && !isTrauma && !isEmergency);
+
+  const payload = {
     condition: protocol.condition,
     condition_title: protocol.title,
     conditionTitle: protocol.title,
@@ -864,7 +1067,7 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
     title: protocol.title,
     narrative: narrativeText,
     sections: structuredSections,
-    followUps: protocol.followUps,
+    followUps: protocol.followUps || [],
     surveillanceEligible: isCommunicableCondition,
     ragTelemetry: {
       isRagRetrieved: true,
@@ -876,6 +1079,16 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
       clinicalExtraction: llmResult.clinical_extraction || {},
     },
   };
+
+  if (isEmergency) {
+    payload.isEmergency = true;
+    payload.emergencyNumbers = ['108', '112'];
+    payload.otcMedicines = [];
+  } else {
+    payload.isEmergency = false;
+  }
+
+  return payload;
 }
 
 /**
@@ -889,9 +1102,51 @@ function semanticFallbackMatcher(query, langKey = 'en') {
     return buildSafeClinicalPayload({ intent: 'greeting', matched_protocol_id: 'none' }, langKey);
   }
 
-  // Negation detection
   const lower = normalized.normalizedText;
   const isNegatedFall = /\b(not|didn't|did not|never|no)\s+(fall|fell|falling|injury|trauma|hit|accident|slip)\b/i.test(lower);
+
+  // Acute emergency fast-path before vague/general routing
+  const emergencyCheck = detectEmergencyIndicators(lower, null);
+  if (emergencyCheck.isEmergency && emergencyCheck.matchedEmergencyProtocolId) {
+    const emergencyDoc = PROTOCOL_MAP[emergencyCheck.matchedEmergencyProtocolId] || PROTOCOL_MAP['chest_pain'];
+    const payload = buildSafeClinicalPayload(
+      {
+        intent: 'clinical_triage',
+        matched_protocol_id: emergencyDoc.id,
+        rawQuery: query,
+        physician_narrative: emergencyDoc.narrative[langKey] || emergencyDoc.narrative.en,
+        clinical_extraction: {
+          canonical_symptoms: normalized.symptoms,
+          anatomical_site: normalized.anatomy[0] || 'other',
+          mechanism: emergencyDoc.id === 'trauma_abdominal' ? 'blunt_trauma' : 'emergency',
+          negated_findings: isNegatedFall ? ['fall'] : [],
+          red_flags_present: true,
+        },
+      },
+      langKey
+    );
+    payload.ragTelemetry = {
+      isRagRetrieved: true,
+      similarityScore: 97,
+      contextSource: 'Local Clinical Safety Gate (Emergency Intercept)',
+      matchedCategory: emergencyDoc.category,
+      model: 'Local-Emergency-Intercept',
+      provider: 'Local Resilient Engine',
+    };
+    return payload;
+  }
+
+  // Multi-turn clarification for vague / under-specified complaints
+  if (!normalized.isTrauma && normalized.anatomy.length === 0 && isVagueComplaint(lower)) {
+    return buildSafeClinicalPayload(
+      {
+        intent: 'clarification_needed',
+        matched_protocol_id: 'clarification_needed',
+        physician_narrative: CLARIFICATION_NARRATIVES[langKey] || CLARIFICATION_NARRATIVES.en,
+      },
+      langKey
+    );
+  }
 
   const scoredDocs = CLINICAL_KNOWLEDGE_BASE.map((doc) => {
     let score = 0;
@@ -934,6 +1189,7 @@ function semanticFallbackMatcher(query, langKey = 'en') {
   const simulatedLlmResult = {
     intent: 'clinical_triage',
     matched_protocol_id: topMatch.id,
+    rawQuery: query,
     physician_narrative: topMatch.narrative[langKey] || topMatch.narrative.en,
     clinical_extraction: {
       canonical_symptoms: normalized.symptoms,
@@ -959,9 +1215,11 @@ function semanticFallbackMatcher(query, langKey = 'en') {
 module.exports = {
   CLINICAL_KNOWLEDGE_BASE,
   PROTOCOL_MAP,
+  MEDICAL_PROTOCOLS,
   normalizeQueryAndExtractEntities,
   retrieveClinicalVectorDocs,
   generateRAGResponse,
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
+  detectEmergencyIndicators,
 };

@@ -7,6 +7,8 @@
  * rule-based heuristic clinical fallback for zero-API-key offline execution.
  */
 
+const { fetchWithTimeout } = require('./speechToText');
+
 const CLINICAL_PROMPT = `
 You are an expert clinical AI medical scribe. Analyze the following doctor-patient consultation transcript with precision.
 Extract ONLY explicit medical findings discussed in the dialogue.
@@ -240,11 +242,9 @@ function heuristicClinicalExtraction(transcript) {
 async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
   if (!tokenlabApiKey) return null;
   const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${tokenlabApiKey}`,
@@ -260,9 +260,7 @@ async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase =
         temperature: 0.1,
         reasoning_effort: 'none',
       }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    }, 15000);
 
     if (!res.ok) {
       console.warn(`[ClinicalScribe] TokenLab HTTP ${res.status}. Falling back.`);
@@ -278,7 +276,6 @@ async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase =
     console.log(`[ClinicalScribe] Successfully extracted clinical entities via TokenLab ${model}`);
     return normalizeClinicalData(parsed);
   } catch (err) {
-    clearTimeout(timeout);
     console.warn('[ClinicalScribe] TokenLab extraction error:', err.message);
     return null;
   }
@@ -287,7 +284,7 @@ async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase =
 /**
  * Extracts structured clinical entities.
  * Priority:
- * 1. AMD TokenLab Qwen3.8-27B (using TOKENLAB_API_KEY from chat)
+ * 1. AMD TokenLab Qwen3.8-27B (using TOKENLAB_API_KEY from env or options)
  * 2. Google Gemini GenAI (if GOOGLE_API_KEY configured)
  * 3. Rule-based heuristic clinical parser (100% offline fallback)
  */
@@ -295,7 +292,7 @@ async function extractClinicalEntities(firstArg, secondArg, thirdArg) {
   let transcript = '';
   let apiKey = null;
   let model = 'gemini-2.5-flash';
-  let tokenlabApiKey = process.env.TOKENLAB_API_KEY || 'tl-82f27ac67687de9b8780859eb27629f23e8181fa745b834f';
+  let tokenlabApiKey = process.env.TOKENLAB_API_KEY || '';
   let tokenlabApiBase = process.env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1';
   let tokenlabModel = process.env.TOKENLAB_MODEL || 'Qwen3.8-27B';
 
@@ -303,7 +300,7 @@ async function extractClinicalEntities(firstArg, secondArg, thirdArg) {
     transcript = firstArg.transcript || '';
     apiKey = firstArg.apiKey || firstArg.googleApiKey;
     model = firstArg.model || firstArg.geminiModel || model;
-    if (firstArg.tokenlabApiKey) tokenlabApiKey = firstArg.tokenlabApiKey;
+    if (firstArg.tokenlabApiKey !== undefined) tokenlabApiKey = firstArg.tokenlabApiKey;
     if (firstArg.tokenlabApiBase) tokenlabApiBase = firstArg.tokenlabApiBase;
     if (firstArg.tokenlabModel) tokenlabModel = firstArg.tokenlabModel;
   } else {
@@ -341,11 +338,11 @@ async function extractClinicalEntities(firstArg, secondArg, thirdArg) {
     };
 
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
-      });
+      }, 15000);
 
       if (response.ok) {
         const json = await response.json();

@@ -11,28 +11,221 @@ function hashPassword(password) {
   return crypto.createHash('sha256').update(String(password)).digest('hex');
 }
 
+function getByPath(obj, dotPath) {
+  if (!obj || !dotPath) return undefined;
+  if (!dotPath.includes('.')) return obj[dotPath];
+  const parts = dotPath.split('.');
+  let cur = obj;
+  for (const part of parts) {
+    if (cur === null || cur === undefined) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function setByPath(obj, dotPath, value) {
+  if (!obj || !dotPath) return;
+  if (!dotPath.includes('.')) {
+    obj[dotPath] = value;
+    return;
+  }
+  const parts = dotPath.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const p = parts[i];
+    if (cur[p] === null || typeof cur[p] !== 'object') {
+      cur[p] = {};
+    }
+    cur = cur[p];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function deleteByPath(obj, dotPath) {
+  if (!obj || !dotPath) return;
+  if (!dotPath.includes('.')) {
+    delete obj[dotPath];
+    return;
+  }
+  const parts = dotPath.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    if (cur === null || typeof cur !== 'object') return;
+    cur = cur[parts[i]];
+  }
+  if (cur && typeof cur === 'object') {
+    delete cur[parts[parts.length - 1]];
+  }
+}
+
+function compareValues(a, b) {
+  if (a === undefined || a === null || b === undefined || b === null) return null;
+  if (typeof b === 'number' || typeof a === 'number') {
+    const na = Number(a);
+    const nb = Number(b);
+    if (Number.isNaN(na) || Number.isNaN(nb)) return null;
+    return na - nb;
+  }
+  if (a instanceof Date || b instanceof Date || /^\d{4}-\d{2}-\d{2}/.test(String(b))) {
+    const da = a instanceof Date ? a : new Date(a);
+    const db = b instanceof Date ? b : new Date(b);
+    if (!Number.isNaN(da.getTime()) && !Number.isNaN(db.getTime())) {
+      return da.getTime() - db.getTime();
+    }
+  }
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function parseSortSpec(spec) {
+  if (!spec) return [];
+  if (typeof spec === 'string') {
+    return spec
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((tok) => (tok.startsWith('-') ? [tok.slice(1), -1] : [tok, 1]));
+  }
+  if (typeof spec === 'object') {
+    return Object.entries(spec).map(([k, v]) => [k, v === -1 || v === 'desc' || v === 'descending' ? -1 : 1]);
+  }
+  return [];
+}
+
+function applySelect(doc, selectSpec) {
+  if (!doc || !selectSpec) return doc;
+  let inclusions = null;
+  let exclusions = null;
+  let excludeId = false;
+
+  if (typeof selectSpec === 'string') {
+    const tokens = selectSpec.trim().split(/\s+/).filter(Boolean);
+    for (const tok of tokens) {
+      if (tok === '-_id') {
+        excludeId = true;
+      } else if (tok.startsWith('-')) {
+        if (!exclusions) exclusions = new Set();
+        exclusions.add(tok.slice(1));
+      } else {
+        if (!inclusions) inclusions = new Set();
+        inclusions.add(tok.startsWith('+') ? tok.slice(1) : tok);
+      }
+    }
+  } else if (typeof selectSpec === 'object') {
+    for (const [k, v] of Object.entries(selectSpec)) {
+      if (k === '_id' && !v) {
+        excludeId = true;
+      } else if (v) {
+        if (!inclusions) inclusions = new Set();
+        inclusions.add(k);
+      } else {
+        if (!exclusions) exclusions = new Set();
+        exclusions.add(k);
+      }
+    }
+  }
+
+  const out = {};
+  if (inclusions) {
+    if (!excludeId && doc._id !== undefined) out._id = doc._id;
+    for (const field of inclusions) {
+      const val = getByPath(doc, field);
+      if (val !== undefined) setByPath(out, field, val);
+    }
+  } else if (exclusions) {
+    Object.assign(out, doc);
+    if (excludeId) delete out._id;
+    for (const field of exclusions) {
+      deleteByPath(out, field);
+    }
+  } else {
+    return doc;
+  }
+
+  if (typeof doc.lean === 'function') out.lean = () => JSON.parse(JSON.stringify(out));
+  if (typeof doc.save === 'function') out.save = doc.save;
+  return out;
+}
+
 function makeQuery(execFn) {
   const query = {
-    sort() { return this; },
-    lean() { return this; },
-    limit(n) {
-      this._limit = n;
+    _sort: null,
+    _skip: 0,
+    _limit: 0,
+    _select: null,
+    _lean: false,
+    sort(spec) {
+      this._sort = spec;
       return this;
     },
-    then(onResolve, onReject) {
-      return Promise.resolve(execFn()).then((res) => {
-        if (this._limit && Array.isArray(res)) {
-          return res.slice(0, this._limit);
+    skip(n) {
+      this._skip = Math.max(0, Number(n) || 0);
+      return this;
+    },
+    limit(n) {
+      this._limit = Math.max(0, Number(n) || 0);
+      return this;
+    },
+    select(fields) {
+      this._select = fields;
+      return this;
+    },
+    lean() {
+      this._lean = true;
+      return this;
+    },
+    async exec() {
+      let res = await execFn();
+      if (Array.isArray(res)) {
+        const sortEntries = parseSortSpec(this._sort);
+        if (sortEntries.length > 0) {
+          res = [...res].sort((a, b) => {
+            for (const [field, dir] of sortEntries) {
+              const av = getByPath(a, field);
+              const bv = getByPath(b, field);
+              if (av === bv) continue;
+              if (av === undefined || av === null) return 1;
+              if (bv === undefined || bv === null) return -1;
+              const cmp = compareValues(av, bv);
+              if (cmp !== null && cmp !== 0) return cmp * dir;
+            }
+            return 0;
+          });
         }
-        return res;
-      }).then(onResolve, onReject);
+        if (this._skip > 0) {
+          res = res.slice(this._skip);
+        }
+        if (this._limit > 0) {
+          res = res.slice(0, this._limit);
+        }
+        if (this._select) {
+          res = res.map((doc) => applySelect(doc, this._select));
+        }
+        if (this._lean) {
+          res = res.map((doc) => (typeof doc?.lean === 'function' ? doc.lean() : doc));
+        }
+      } else if (res && typeof res === 'object') {
+        if (this._select) {
+          res = applySelect(res, this._select);
+        }
+        if (this._lean && typeof res.lean === 'function') {
+          res = res.lean();
+        }
+      }
+      return res;
+    },
+    then(onResolve, onReject) {
+      return this.exec().then(onResolve, onReject);
     },
     catch(onReject) {
-      return Promise.resolve(execFn()).catch(onReject);
+      return this.exec().catch(onReject);
     },
   };
   return query;
 }
+
+const OPERATOR_KEYS = new Set(['$gt', '$gte', '$lt', '$lte', '$in', '$nin', '$ne', '$exists', '$regex', '$options']);
 
 class InMemoryCollection {
   constructor(name, initialData = []) {
@@ -40,33 +233,210 @@ class InMemoryCollection {
     this.data = JSON.parse(JSON.stringify(initialData));
   }
 
+  _valuesEqual(a, b) {
+    if (a === b) return true;
+    if (typeof a === 'string' && typeof b === 'string') {
+      return a.toLowerCase() === b.toLowerCase();
+    }
+    return String(a) === String(b);
+  }
+
   _matches(item, filter = {}) {
     if (!filter || Object.keys(filter).length === 0) return true;
+
     for (const [key, val] of Object.entries(filter)) {
       if (val === undefined) continue;
+
       if (key === '_id') {
-        if (String(item._id) !== String(val)) return false;
+        if (typeof val === 'object' && val !== null && !(val instanceof RegExp)) {
+          if (!this._matchesValue(item._id, val)) return false;
+        } else if (String(item._id) !== String(val)) {
+          return false;
+        }
       } else if (key === '$or' && Array.isArray(val)) {
-        const anyMatch = val.some((sub) => this._matches(item, sub));
-        if (!anyMatch) return false;
-      } else if (typeof val === 'object' && val !== null) {
-        if (val.$gte !== undefined) {
-          const itemVal = item[key] instanceof Date ? item[key] : new Date(item[key]);
-          const target = val.$gte instanceof Date ? val.$gte : new Date(val.$gte);
-          if (itemVal < target) return false;
-        }
-        if (val.$exists !== undefined) {
-          const exists = item[key] !== undefined && item[key] !== null;
-          if (exists !== val.$exists) return false;
-        }
-        if (val.$ne !== undefined) {
-          if (item[key] === val.$ne) return false;
-        }
-      } else if (String(item[key]).toLowerCase() !== String(val).toLowerCase()) {
-        return false;
+        if (!val.some((sub) => this._matches(item, sub))) return false;
+      } else if (key === '$and' && Array.isArray(val)) {
+        if (!val.every((sub) => this._matches(item, sub))) return false;
+      } else {
+        const actual = getByPath(item, key);
+        if (!this._matchesValue(actual, val)) return false;
       }
     }
     return true;
+  }
+
+  _matchesValue(actual, val) {
+    if (val instanceof RegExp) {
+      return val.test(String(actual ?? ''));
+    }
+
+    if (typeof val === 'object' && val !== null && !(val instanceof Date) && !Array.isArray(val)) {
+      const keys = Object.keys(val);
+      const hasOp = keys.some((k) => OPERATOR_KEYS.has(k));
+      if (hasOp) {
+        if (val.$exists !== undefined) {
+          const exists = actual !== undefined && actual !== null;
+          if (exists !== Boolean(val.$exists)) return false;
+        }
+        if (val.$ne !== undefined) {
+          if (actual === val.$ne || (typeof actual === 'string' && typeof val.$ne === 'string' && actual.toLowerCase() === val.$ne.toLowerCase())) {
+            return false;
+          }
+        }
+        if (val.$gt !== undefined) {
+          const cmp = compareValues(actual, val.$gt);
+          if (cmp === null || cmp <= 0) return false;
+        }
+        if (val.$gte !== undefined) {
+          const cmp = compareValues(actual, val.$gte);
+          if (cmp === null || cmp < 0) return false;
+        }
+        if (val.$lt !== undefined) {
+          const cmp = compareValues(actual, val.$lt);
+          if (cmp === null || cmp >= 0) return false;
+        }
+        if (val.$lte !== undefined) {
+          const cmp = compareValues(actual, val.$lte);
+          if (cmp === null || cmp > 0) return false;
+        }
+        if (Array.isArray(val.$in)) {
+          const matched = Array.isArray(actual)
+            ? actual.some((el) => val.$in.some((target) => this._valuesEqual(el, target)))
+            : val.$in.some((target) => this._valuesEqual(actual, target));
+          if (!matched) return false;
+        }
+        if (Array.isArray(val.$nin)) {
+          const matched = Array.isArray(actual)
+            ? actual.some((el) => val.$nin.some((target) => this._valuesEqual(el, target)))
+            : val.$nin.some((target) => this._valuesEqual(actual, target));
+          if (matched) return false;
+        }
+        if (val.$regex !== undefined) {
+          const regex = val.$regex instanceof RegExp ? val.$regex : new RegExp(val.$regex, val.$options || '');
+          if (!regex.test(String(actual ?? ''))) return false;
+        }
+        return true;
+      }
+
+      if (actual === null || typeof actual !== 'object') return false;
+      return this._matches(actual, val);
+    }
+
+    if (Array.isArray(actual) && !Array.isArray(val)) {
+      return actual.some((el) => this._valuesEqual(el, val));
+    }
+    if (typeof val === 'boolean' || typeof val === 'number') {
+      return actual === val;
+    }
+    if (val === null) {
+      return actual === null || actual === undefined;
+    }
+    if (actual === undefined || actual === null) {
+      return false;
+    }
+    return String(actual).toLowerCase() === String(val).toLowerCase();
+  }
+
+  _extractEqualitySeed(filter = {}) {
+    const seed = {};
+    for (const [k, v] of Object.entries(filter)) {
+      if (k.startsWith('$')) continue;
+      if (v !== null && typeof v === 'object' && !(v instanceof Date) && Object.keys(v).some((ok) => OPERATOR_KEYS.has(ok))) {
+        continue;
+      }
+      setByPath(seed, k, v);
+    }
+    return seed;
+  }
+
+  _applyUpdate(item, update = {}, isInsert = false) {
+    if (!update || typeof update !== 'object') return item;
+
+    const hasDollarOp = Object.keys(update).some((k) => k.startsWith('$'));
+    if (!hasDollarOp) {
+      for (const [k, v] of Object.entries(update)) {
+        if (k === '_id') continue;
+        setByPath(item, k, v);
+      }
+      item.updatedAt = new Date();
+      return item;
+    }
+
+    if (update.$set && typeof update.$set === 'object') {
+      for (const [k, v] of Object.entries(update.$set)) {
+        if (k === '_id') continue;
+        setByPath(item, k, v);
+      }
+    }
+
+    if (isInsert && update.$setOnInsert && typeof update.$setOnInsert === 'object') {
+      for (const [k, v] of Object.entries(update.$setOnInsert)) {
+        if (k === '_id') continue;
+        if (getByPath(item, k) === undefined) {
+          setByPath(item, k, v);
+        }
+      }
+    }
+
+    if (update.$inc && typeof update.$inc === 'object') {
+      for (const [k, delta] of Object.entries(update.$inc)) {
+        const cur = Number(getByPath(item, k) || 0);
+        setByPath(item, k, cur + Number(delta || 0));
+      }
+    }
+
+    if (update.$push && typeof update.$push === 'object') {
+      for (const [k, val] of Object.entries(update.$push)) {
+        let arr = getByPath(item, k);
+        if (!Array.isArray(arr)) {
+          arr = [];
+          setByPath(item, k, arr);
+        }
+        if (val && typeof val === 'object' && Array.isArray(val.$each)) {
+          arr.push(...val.$each);
+        } else {
+          arr.push(val);
+        }
+      }
+    }
+
+    if (update.$addToSet && typeof update.$addToSet === 'object') {
+      for (const [k, val] of Object.entries(update.$addToSet)) {
+        let arr = getByPath(item, k);
+        if (!Array.isArray(arr)) {
+          arr = [];
+          setByPath(item, k, arr);
+        }
+        const itemsToAdd = val && typeof val === 'object' && Array.isArray(val.$each) ? val.$each : [val];
+        for (const candidate of itemsToAdd) {
+          const exists = arr.some((el) => JSON.stringify(el) === JSON.stringify(candidate));
+          if (!exists) arr.push(candidate);
+        }
+      }
+    }
+
+    if (update.$pull && typeof update.$pull === 'object') {
+      for (const [k, cond] of Object.entries(update.$pull)) {
+        const arr = getByPath(item, k);
+        if (!Array.isArray(arr)) continue;
+        const filtered = arr.filter((el) => {
+          if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+            return !this._matches(el, cond);
+          }
+          return !this._valuesEqual(el, cond);
+        });
+        setByPath(item, k, filtered);
+      }
+    }
+
+    if (update.$unset && typeof update.$unset === 'object') {
+      for (const k of Object.keys(update.$unset)) {
+        deleteByPath(item, k);
+      }
+    }
+
+    item.updatedAt = new Date();
+    return item;
   }
 
   find(filter = {}) {
@@ -92,10 +462,22 @@ class InMemoryCollection {
     });
   }
 
+  async countDocuments(filter = {}) {
+    return this.data.filter((i) => this._matches(i, filter)).length;
+  }
+
+  async exists(filter = {}) {
+    const item = this.data.find((i) => this._matches(i, filter));
+    return item ? { _id: item._id } : null;
+  }
+
   async create(doc) {
+    if (Array.isArray(doc)) {
+      return this.insertMany(doc);
+    }
     const newDoc = {
       _id: doc._id || uuidv4(),
-      ...doc,
+      ...JSON.parse(JSON.stringify(doc)),
       createdAt: doc.createdAt || new Date(),
       updatedAt: new Date(),
     };
@@ -103,23 +485,62 @@ class InMemoryCollection {
     return this._wrapDoc(newDoc);
   }
 
+  async insertMany(docs = []) {
+    const created = [];
+    for (const doc of docs) {
+      created.push(await this.create(doc));
+    }
+    return created;
+  }
+
   async updateOne(filter, update, options = {}) {
-    let item = this.data.find((i) => this._matches(i, filter));
+    const item = this.data.find((i) => this._matches(i, filter));
     if (!item) {
       if (options.upsert) {
-        const toCreate = { ...(update.$set || update), ...filter };
-        return await this.create(toCreate);
+        const seed = this._extractEqualitySeed(filter);
+        this._applyUpdate(seed, update, true);
+        const created = await this.create(seed);
+        return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1, upsertedId: created._id };
       }
       return { matchedCount: 0, modifiedCount: 0 };
     }
-    const changes = update.$set || update;
-    Object.assign(item, changes, { updatedAt: new Date() });
+    this._applyUpdate(item, update, false);
     return { matchedCount: 1, modifiedCount: 1 };
   }
 
-  async findOneAndUpdate(filter, update, options = {}) {
-    await this.updateOne(filter, update, options);
-    return this.findOne(filter);
+  async updateMany(filter, update, _options = {}) {
+    let matchedCount = 0;
+    let modifiedCount = 0;
+    for (const item of this.data) {
+      if (this._matches(item, filter)) {
+        matchedCount += 1;
+        this._applyUpdate(item, update, false);
+        modifiedCount += 1;
+      }
+    }
+    return { matchedCount, modifiedCount };
+  }
+
+  findOneAndUpdate(filter, update, options = {}) {
+    return makeQuery(async () => {
+      const item = this.data.find((i) => this._matches(i, filter));
+      if (!item) {
+        if (options.upsert) {
+          const seed = this._extractEqualitySeed(filter);
+          this._applyUpdate(seed, update, true);
+          const created = await this.create(seed);
+          return options.new === false || options.returnDocument === 'before' ? null : created;
+        }
+        return null;
+      }
+
+      const before = this._wrapDoc(item);
+      this._applyUpdate(item, update, false);
+      if (options.new === false || options.returnDocument === 'before') {
+        return before;
+      }
+      return this._wrapDoc(item);
+    });
   }
 
   async deleteOne(filter) {
@@ -143,17 +564,35 @@ class InMemoryCollection {
       if (stage.$match) {
         filtered = filtered.filter((item) => {
           for (const [k, v] of Object.entries(stage.$match)) {
-            if (v && typeof v === 'object' && v.$gte) {
-              const itemVal = item[k] ? new Date(item[k]) : null;
-              if (!itemVal || itemVal < v.$gte) return false;
-            } else if (v && typeof v === 'object' && v.$exists !== undefined) {
-              const exists = item[k] !== undefined && item[k] !== null && item[k] !== '';
-              if (exists !== v.$exists) return false;
-            } else if (v && typeof v === 'object' && v.$ne !== undefined) {
-              if (item[k] === v.$ne) return false;
-            } else if (k === 'queryCount' && v && typeof v === 'object' && v.$gte) {
-              if ((item.queryCount || 0) < v.$gte) return false;
-            } else if (item[k] !== v) {
+            const actual = getByPath(item, k);
+            if (v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) {
+              if (v.$gte !== undefined) {
+                const cmp = compareValues(actual, v.$gte);
+                if (cmp === null || cmp < 0) return false;
+              }
+              if (v.$gt !== undefined) {
+                const cmp = compareValues(actual, v.$gt);
+                if (cmp === null || cmp <= 0) return false;
+              }
+              if (v.$lte !== undefined) {
+                const cmp = compareValues(actual, v.$lte);
+                if (cmp === null || cmp > 0) return false;
+              }
+              if (v.$lt !== undefined) {
+                const cmp = compareValues(actual, v.$lt);
+                if (cmp === null || cmp >= 0) return false;
+              }
+              if (v.$exists !== undefined) {
+                const exists = actual !== undefined && actual !== null && actual !== '';
+                if (exists !== Boolean(v.$exists)) return false;
+              }
+              if (v.$ne !== undefined) {
+                if (actual === v.$ne) return false;
+              }
+              if (Array.isArray(v.$in)) {
+                if (!v.$in.some((t) => this._valuesEqual(actual, t))) return false;
+              }
+            } else if (actual !== v) {
               return false;
             }
           }
@@ -171,7 +610,7 @@ class InMemoryCollection {
               if (path.startsWith('_id.')) {
                 return item._id?.[path.slice(4)];
               }
-              return item[path];
+              return getByPath(item, path);
             }
             if (specVal && typeof specVal === 'object' && specVal.$ifNull) {
               const [val1, val2] = specVal.$ifNull;
@@ -181,7 +620,10 @@ class InMemoryCollection {
             return specVal;
           };
 
-          let pincode, condition, userId, key;
+          let pincode;
+          let condition;
+          let userId;
+          let key;
           if (idSpec && typeof idSpec === 'object') {
             pincode = resolveVal(idSpec.pincode) || item.pincode || item._id?.pincode;
             condition = resolveVal(idSpec.condition) || item.detectedCondition || item.condition || item._id?.condition;
@@ -219,6 +661,19 @@ class InMemoryCollection {
         }
         filtered = Object.values(groups);
       }
+      if (stage.$sort) {
+        const entries = parseSortSpec(stage.$sort);
+        filtered = [...filtered].sort((a, b) => {
+          for (const [field, dir] of entries) {
+            const cmp = compareValues(getByPath(a, field), getByPath(b, field));
+            if (cmp !== null && cmp !== 0) return cmp * dir;
+          }
+          return 0;
+        });
+      }
+      if (stage.$limit) {
+        filtered = filtered.slice(0, stage.$limit);
+      }
       if (stage.$project) {
         filtered = filtered.map((doc) => {
           const projected = {};
@@ -239,8 +694,27 @@ class InMemoryCollection {
   _wrapDoc(doc) {
     if (!doc) return null;
     const copy = JSON.parse(JSON.stringify(doc));
-    copy.lean = () => JSON.parse(JSON.stringify(doc));
-    copy.save = async () => copy;
+    const stripMethods = (obj) => {
+      const plain = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k !== 'lean' && k !== 'save') {
+          plain[k] = v;
+        }
+      }
+      return plain;
+    };
+    copy.lean = () => JSON.parse(JSON.stringify(stripMethods(copy)));
+    copy.save = async () => {
+      const toStore = JSON.parse(JSON.stringify(stripMethods(copy)));
+      toStore.updatedAt = new Date();
+      const idx = this.data.findIndex((i) => String(i._id) === String(toStore._id));
+      if (idx !== -1) {
+        this.data[idx] = toStore;
+      } else {
+        this.data.unshift(toStore);
+      }
+      return this._wrapDoc(toStore);
+    };
     return copy;
   }
 }
@@ -253,7 +727,7 @@ const SEED_USERS = [
     email: 'dr.priya@telehealth.org',
     password: hashPassword('Doctor@123'),
     phone: '+919876500001',
-    role: '0', // DOCTOR
+    role: '02', // DOCTOR
   },
   {
     _id: 'usr-doc-2',
@@ -261,7 +735,7 @@ const SEED_USERS = [
     email: 'dr.rajesh@telehealth.org',
     password: hashPassword('Doctor@123'),
     phone: '+919876500002',
-    role: '0',
+    role: '02', // DOCTOR
   },
   {
     _id: 'usr-pat-1',
@@ -269,7 +743,7 @@ const SEED_USERS = [
     email: 'kartik@telehealth.org',
     password: hashPassword('Patient@123'),
     phone: '9876543210',
-    role: '1', // PATIENT
+    role: '01', // PATIENT
   },
   {
     _id: 'usr-phar-1',
@@ -277,7 +751,7 @@ const SEED_USERS = [
     email: 'pharmacist@apollo.org',
     password: hashPassword('Pharma@123'),
     phone: '+919876500003',
-    role: '2', // PHARMACIST
+    role: '03', // PHARMACIST
   },
 ];
 
@@ -340,7 +814,12 @@ const SEED_PHARMACIES = [
     pincode: '560038',
     licenseNumber: 'KA-BLR-PH-2024-001',
     address: '100 Feet Road, Indira Nagar, Bengaluru',
-    stockAlertsEnabled: true,
+    alertNotificationsEnabled: true,
+    inventory: [
+      { medicineName: 'Paracetamol 650mg', quantity: 120, minimumRequired: 50, batchNumber: 'PCM-2026-A1', expiryDate: new Date('2027-08-31') },
+      { medicineName: 'ORS Electral Sachets', quantity: 14, minimumRequired: 40, batchNumber: 'ORS-2026-B4', expiryDate: new Date('2027-05-15') },
+      { medicineName: 'Cetirizine 10mg', quantity: 85, minimumRequired: 25, batchNumber: 'CTZ-2026-C2', expiryDate: new Date('2027-11-30') },
+    ],
   },
   {
     _id: 'phar-2',
@@ -350,7 +829,12 @@ const SEED_PHARMACIES = [
     pincode: '560034',
     licenseNumber: 'KA-BLR-PH-2024-002',
     address: '80 Feet Road, 4th Block, Koramangala, Bengaluru',
-    stockAlertsEnabled: true,
+    alertNotificationsEnabled: true,
+    inventory: [
+      { medicineName: 'Paracetamol 650mg', quantity: 90, minimumRequired: 40, batchNumber: 'PCM-2026-K1', expiryDate: new Date('2027-09-30') },
+      { medicineName: 'Azithromycin 500mg', quantity: 10, minimumRequired: 25, batchNumber: 'AZM-2026-K3', expiryDate: new Date('2027-06-30') },
+      { medicineName: 'ORS Electral Sachets', quantity: 60, minimumRequired: 30, batchNumber: 'ORS-2026-K9', expiryDate: new Date('2027-10-15') },
+    ],
   },
   {
     _id: 'phar-3',
@@ -360,7 +844,13 @@ const SEED_PHARMACIES = [
     pincode: '560001',
     licenseNumber: 'KA-BLR-PH-2024-003',
     address: 'MG Road, Shivaji Nagar, Bengaluru',
-    stockAlertsEnabled: true,
+    alertNotificationsEnabled: true,
+    inventory: [
+      { medicineName: 'Paracetamol 650mg', quantity: 18, minimumRequired: 50, batchNumber: 'PCM-2026-M1', expiryDate: new Date('2027-07-31') },
+      { medicineName: 'ORS Electral Sachets', quantity: 8, minimumRequired: 40, batchNumber: 'ORS-2026-M2', expiryDate: new Date('2027-04-30') },
+      { medicineName: 'Cetirizine 10mg', quantity: 95, minimumRequired: 30, batchNumber: 'CTZ-2026-M5', expiryDate: new Date('2027-12-31') },
+      { medicineName: 'Saline Nasal Spray', quantity: 35, minimumRequired: 20, batchNumber: 'SNS-2026-M7', expiryDate: new Date('2027-09-15') },
+    ],
   },
 ];
 
@@ -370,16 +860,22 @@ const SEED_CONSULTATIONS = [
     meetingUuid: 'meet-demo-101',
     patient_phonenumber: '9876543210',
     doctor_email_id: 'dr.priya@telehealth.org',
+    doctorName: 'Dr. Priya Sharma, MD',
+    doctorRegNumber: 'MCI-54812',
+    clinicName: 'Apex Virtual Health Center',
+    isSigned: true,
+    signedAt: new Date(Date.now() - 47 * 60 * 60 * 1000),
+    allergyCheckStatus: 'SAFE',
     context: 'Doctor: Good morning Kartik, what seems to be the trouble?\nPatient: Doctor, I have had high fever, dry cough, and body aches for the last 3 days.\nDoctor: Any chest congestion or breathlessness?\nPatient: No breathlessness, just very tired and throat is scratchy.\nDoctor: Let me check your vitals. Temperature is 100.8 F, SpO2 98%, Pulse 78 bpm. Your lungs sound clear. This looks like an acute viral upper respiratory infection. I am prescribing Paracetamol and Cetirizine.',
     summary_data: {
       symptoms: ['High fever (100.8 F)', 'Dry cough', 'Body aches', 'Scratchy throat', 'Fatigue'],
       diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
       prescription: [
-        { drug: 'Paracetamol', dosage: '650mg', frequency: 'TDS', duration: '3 days', instructions: 'After meals' },
-        { drug: 'Cetirizine', dosage: '10mg', frequency: 'OD', duration: '5 days', instructions: 'At bedtime' },
-        { drug: 'Saline Nasal Spray', dosage: '2 puffs', frequency: 'BD', duration: '5 days', instructions: 'Both nostrils' },
+        { medicine: 'Paracetamol', dosage: '650mg', frequency: 'Three times daily (TDS)', duration: '3 days', instructions: 'After meals' },
+        { medicine: 'Cetirizine', dosage: '10mg', frequency: 'Once daily (OD)', duration: '5 days', instructions: 'At bedtime' },
+        { medicine: 'Saline Nasal Spray', dosage: '2 puffs', frequency: 'Twice daily (BD)', duration: '5 days', instructions: 'Both nostrils' },
       ],
-      vitals: { bp: '118/76 mmHg', pulse: '78 bpm', spo2: '98%', temp: '100.8°F' },
+      vitals: { bloodPressure: '118/76 mmHg', pulse: '78 bpm', spo2: '98%', temperature: '100.8°F' },
       lifestyle_advice: ['Steam inhalation twice daily', 'Drink warm water and stay hydrated (3L/day)', 'Complete bed rest'],
       tests_recommended: ['CBC & ESR if fever does not subside in 48 hours'],
       follow_up_plan: ['Virtual follow-up in 3 days if symptoms persist'],
@@ -445,6 +941,8 @@ const collections = {
   chatLogs: new InMemoryCollection('ChatQueryLog', SEED_CHAT_LOGS),
   alerts: new InMemoryCollection('PharmacyAlert', []),
   otps: new InMemoryCollection('Otp', []),
+  patientDocuments: new InMemoryCollection('PatientDocument', []),
+  auditLogs: new InMemoryCollection('AuditLog', []),
 };
 
 function getCollectionForModel(modelName) {
@@ -457,11 +955,22 @@ function getCollectionForModel(modelName) {
     case 'ChatQueryLog': return collections.chatLogs;
     case 'PharmacyAlert': return collections.alerts;
     case 'Otp': return collections.otps;
-    default: return new InMemoryCollection(modelName, []);
+    case 'PatientDocument': return collections.patientDocuments;
+    case 'AuditLog': return collections.auditLogs;
+    default: {
+      if (!collections[modelName]) {
+        collections[modelName] = new InMemoryCollection(modelName, []);
+      }
+      return collections[modelName];
+    }
   }
 }
 
 module.exports = {
   collections,
   getCollectionForModel,
+  SEED_USERS,
+  SEED_DOCTORS,
+  SEED_PATIENTS,
+  SEED_PHARMACIES,
 };

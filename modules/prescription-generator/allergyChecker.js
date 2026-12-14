@@ -51,7 +51,7 @@ const DRUG_ALLERGY_MATRIX = {
         drugs: ['aspirin', 'ibuprofen', 'brufen', 'combiflam', 'naproxen', 'diclofenac', 'mefenamic acid'],
         risk: 'HIGH',
         reason: 'Inhibition of COX-1 enzymes shunts arachidonic acid into leukotriene pathway triggering bronchospasm/urticaria.',
-        alternatives: ['Paracetamol 650mg', 'Tramadol 50mg (short-term for severe pain)'],
+        alternatives: ['Paracetamol 650mg (non-NSAID analgesic)', 'Topical Diclofenac Gel / Physiotherapy'],
       },
     ],
   },

@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const { env } = require('./config/env');
+const { attachAuth } = require('./middleware/auth');
 
 const authRoutes = require('./routes/auth.routes');
 const consultationRoutes = require('./routes/consultation.routes');
@@ -18,6 +19,7 @@ app.use(
 
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use(attachAuth);
 
 // Health Check
 app.get('/health', (_req, res) => {

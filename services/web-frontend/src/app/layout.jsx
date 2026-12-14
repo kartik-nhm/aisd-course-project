@@ -1,5 +1,5 @@
-import Script from 'next/script';
 import './globals.css';
+import { AuthProvider } from '@/lib/auth-context';
 
 export const metadata = {
   title: 'Smart Telehealth Platform',
@@ -13,12 +13,6 @@ export default function RootLayout({ children }) {
       className="dark"
       style={{ backgroundColor: '#020617', color: '#f8fafc', colorScheme: 'dark' }}
     >
-      <head>
-        <Script
-          src="https://meet.codequantum.in/external_api.js"
-          strategy="beforeInteractive"
-        />
-      </head>
       <body
         className="antialiased bg-slate-950 text-slate-100"
         style={{
@@ -29,7 +23,7 @@ export default function RootLayout({ children }) {
           minHeight: '100vh',
         }}
       >
-        {children}
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

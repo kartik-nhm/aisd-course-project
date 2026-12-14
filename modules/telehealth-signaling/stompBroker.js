@@ -1,16 +1,18 @@
 /**
  * Module 1: Telehealth & Live Signaling
  * File: stompBroker.js
- * 
+ *
  * Production-ready STOMP 1.2 Broker over WebSockets.
  * Handles:
  * - Patient call initiation and ringing notifications to doctor queue
+ * - Call accept / reject / cancel lifecycle signaling
  * - Doctor availability signaling
  * - Topic-based pub/sub for Regional Pharmacy Alerts (/topic/pharmacy/alerts/{pincode})
  */
 
 let WebSocketServer = null;
 let jwt = null;
+const { createConsultationRoom } = require('./callSessionManager');
 
 try {
   WebSocketServer = require('ws').WebSocketServer;
@@ -26,11 +28,32 @@ try {
 
 let messageCounter = 0;
 
+const STOMP_DESTINATIONS = {
+  APP_CALL_CREATE: '/app/consultation/create',
+  APP_CALL_CREATE_LEGACY: '/app/videocall/create',
+  APP_CALL_ACCEPT: '/app/consultation/accept',
+  APP_CALL_REJECT: '/app/consultation/reject',
+  APP_CALL_CANCEL: '/app/consultation/cancel',
+  QUEUE_DOCTOR_CALL_DETAILS: '/user/queue/consultation/call-details',
+  QUEUE_DOCTOR_CALL_DETAILS_LEGACY: '/user/queue/videocall-details',
+  QUEUE_CALL_RESPONSE: '/user/queue/consultation/call-response',
+  TOPIC_DOCTOR_AVAILABILITY: '/topic/doctors/availability',
+};
+
+function normalizePrincipalRole(rawRole) {
+  const r = String(rawRole || '').toLowerCase().trim();
+  if (r === '01' || r === 'patient') return 'patient';
+  if (r === '02' || r === 'doctor') return 'doctor';
+  if (r === '03' || r === 'pharmacist') return 'pharmacist';
+  if (r === '04' || r === 'admin') return 'admin';
+  return r || 'unknown';
+}
+
 function parseStompFrame(rawText) {
   const normalized = rawText.replace(/\r/g, '');
   const sep = normalized.indexOf('\n\n');
   const head = sep >= 0 ? normalized.slice(0, sep) : normalized;
-  const body = sep >= 0 ? normalized.slice(sep + 2) : '';
+  const body = (sep >= 0 ? normalized.slice(sep + 2) : '').replace(/\u0000+$/, '');
 
   const lines = head.split('\n').filter((l) => l.length > 0);
   const command = lines.shift() || '';
@@ -120,11 +143,14 @@ class TelehealthStompBroker {
 
       try {
         let payload;
-        if (token.startsWith('demo-') || token === 'demo-pharmacist-token') {
+        const allowDemoToken = process.env.NODE_ENV !== 'production';
+        if (allowDemoToken && (token.startsWith('demo-') || token === 'demo-pharmacist-token')) {
           payload = {
             sub: token,
             role: token.includes('pharmacist') ? 'pharmacist' : token.includes('doctor') ? 'doctor' : 'patient',
-            email: `${token}@telehealth.local`,
+            email: headers.email || headers.doctorEmail || `${token}@telehealth.local`,
+            phone: headers.phone || headers.patientPhone || undefined,
+            name: headers.name || '',
           };
         } else if (this.jwtSecret) {
           payload = jwt.verify(token, this.jwtSecret);
@@ -132,11 +158,16 @@ class TelehealthStompBroker {
           payload = jwt.decode(token);
         }
 
+        if (!payload) {
+          throw new Error('Empty token payload');
+        }
+
         socket.principal = {
           subject: payload.sub || payload.phone || payload.email,
-          role: String(payload.role || '').toLowerCase(),
+          role: normalizePrincipalRole(payload.role),
           email: payload.email,
           phone: payload.phone,
+          name: payload.name || '',
         };
 
         sendFrame(socket, 'CONNECTED', {
@@ -178,9 +209,14 @@ class TelehealthStompBroker {
     if (command === 'SEND') {
       const destination = headers.destination;
 
-      // Patient initiating video call to doctor
-      if (destination === '/app/consultation/create' || destination === '/app/videocall/create') {
+      if (destination === STOMP_DESTINATIONS.APP_CALL_CREATE || destination === STOMP_DESTINATIONS.APP_CALL_CREATE_LEGACY) {
         this.routeDoctorCallInvite(socket, body);
+      } else if (destination === STOMP_DESTINATIONS.APP_CALL_ACCEPT) {
+        this.routeCallResponse(socket, body, 'ACCEPTED');
+      } else if (destination === STOMP_DESTINATIONS.APP_CALL_REJECT) {
+        this.routeCallResponse(socket, body, 'REJECTED');
+      } else if (destination === STOMP_DESTINATIONS.APP_CALL_CANCEL) {
+        this.routeCallResponse(socket, body, 'CANCELLED');
       }
       return;
     }
@@ -191,38 +227,16 @@ class TelehealthStompBroker {
     }
   }
 
-  routeDoctorCallInvite(sourceSocket, body) {
-    let payload;
-    try {
-      payload = JSON.parse(body || '{}');
-    } catch (_e) {
-      return;
-    }
-
-    const doctorEmail = String(payload.doctorEmail || '').toLowerCase().trim();
-    const meetingUuid = String(payload.meetingUuid || '').trim();
-    const patientPhone = sourceSocket.principal?.phone || sourceSocket.principal?.subject;
-
-    if (!doctorEmail || !meetingUuid) return;
-
-    const doctorQueue = '/user/queue/consultation/call-details';
-    const legacyDoctorQueue = '/user/queue/videocall-details';
-    const messageBody = JSON.stringify({
-      meeting_uuid: meetingUuid,
-      patient_phonenumber: patientPhone,
-      timestamp: new Date().toISOString(),
-    });
+  _deliverToQueue(targetMatcher, destinations, messageObj) {
+    const messageBody = typeof messageObj === 'string' ? messageObj : JSON.stringify(messageObj);
+    let delivered = 0;
 
     for (const socket of this.clients) {
       if (socket.readyState !== 1 || !socket.principal) continue;
-      const targetMatches =
-        socket.principal.email?.toLowerCase() === doctorEmail ||
-        socket.principal.subject?.toLowerCase() === doctorEmail;
-
-      if (!targetMatches) continue;
+      if (!targetMatcher(socket)) continue;
 
       for (const sub of socket.subscriptions.values()) {
-        if (sub.destination === doctorQueue || sub.destination === legacyDoctorQueue) {
+        if (destinations.includes(sub.destination)) {
           messageCounter += 1;
           sendFrame(
             socket,
@@ -235,9 +249,137 @@ class TelehealthStompBroker {
             },
             messageBody
           );
+          delivered += 1;
         }
       }
     }
+    return delivered;
+  }
+
+  pushDoctorCallInvite({
+    meetingUuid,
+    roomId = '',
+    roomUrl = '',
+    patientPhone = '',
+    patientName = '',
+    allergies = '',
+    scenario = '',
+    doctorEmail = '',
+  }) {
+    const normalizedDoctor = String(doctorEmail || '').toLowerCase().trim();
+    const uuid = String(meetingUuid || '').trim();
+    if (!normalizedDoctor || !uuid) return 0;
+
+    const payload = {
+      meeting_uuid: uuid,
+      roomId,
+      roomUrl,
+      patient_phonenumber: String(patientPhone || '').trim(),
+      patientName,
+      allergies,
+      scenario,
+      doctorEmail: normalizedDoctor,
+      timestamp: new Date().toISOString(),
+    };
+
+    return this._deliverToQueue(
+      (socket) =>
+        socket.principal.email?.toLowerCase() === normalizedDoctor ||
+        socket.principal.subject?.toLowerCase() === normalizedDoctor,
+      [STOMP_DESTINATIONS.QUEUE_DOCTOR_CALL_DETAILS, STOMP_DESTINATIONS.QUEUE_DOCTOR_CALL_DETAILS_LEGACY],
+      payload
+    );
+  }
+
+  routeDoctorCallInvite(sourceSocket, body) {
+    let payload;
+    try {
+      payload = JSON.parse(body || '{}');
+    } catch (_e) {
+      return 0;
+    }
+
+    const patientPhone =
+      payload.patientPhone || payload.patient_phonenumber || sourceSocket.principal?.phone || sourceSocket.principal?.subject || '';
+    const doctorEmail = payload.doctorEmail || '';
+    let meetingUuid = payload.meetingUuid || payload.meeting_uuid || '';
+    let roomId = payload.roomId || '';
+    let roomUrl = payload.roomUrl || '';
+
+    if (!meetingUuid || !roomId || !roomUrl) {
+      const generated = createConsultationRoom({
+        patientPhone: patientPhone || 'unknown',
+        doctorEmail: doctorEmail || 'doctor@telehealth.local',
+        jitsiDomain: process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.codequantum.in',
+      });
+      meetingUuid = meetingUuid || generated.meetingUuid;
+      roomId = roomId || generated.roomId;
+      roomUrl = roomUrl || generated.roomUrl;
+    }
+
+    return this.pushDoctorCallInvite({
+      meetingUuid,
+      roomId,
+      roomUrl,
+      patientPhone,
+      patientName: payload.patientName || sourceSocket.principal?.name || '',
+      allergies: payload.allergies || '',
+      scenario: payload.scenario || '',
+      doctorEmail,
+    });
+  }
+
+  routeCallResponse(sourceSocket, body, status) {
+    let payload;
+    try {
+      payload = JSON.parse(body || '{}');
+    } catch (_e) {
+      return 0;
+    }
+
+    const meetingUuid = String(payload.meetingUuid || payload.meeting_uuid || '').trim();
+    const doctorEmail = String(payload.doctorEmail || sourceSocket.principal?.email || '').toLowerCase().trim();
+    const patientPhone = String(
+      payload.patientPhone ||
+        payload.patient_phonenumber ||
+        (status === 'CANCELLED' ? sourceSocket.principal?.phone || sourceSocket.principal?.subject || '' : '')
+    ).trim();
+
+    if (!meetingUuid) return 0;
+
+    const messageObj = {
+      meetingUuid,
+      roomId: payload.roomId || '',
+      roomUrl: payload.roomUrl || '',
+      doctorEmail,
+      doctorName: payload.doctorName || sourceSocket.principal?.name || '',
+      patientPhone,
+      reason: payload.reason || '',
+      status,
+      timestamp: new Date().toISOString(),
+    };
+
+    return this._deliverToQueue(
+      (socket) => {
+        const principalPhone = String(socket.principal.phone || '').trim();
+        const principalSub = String(socket.principal.subject || '').trim();
+        const principalEmail = String(socket.principal.email || '').toLowerCase().trim();
+
+        const matchesPatient =
+          Boolean(patientPhone) &&
+          (principalPhone === patientPhone || principalSub === patientPhone || principalEmail === patientPhone.toLowerCase());
+        const matchesDoctor =
+          Boolean(doctorEmail) &&
+          (principalEmail === doctorEmail || principalSub.toLowerCase() === doctorEmail);
+
+        if (status === 'CANCELLED') {
+          return matchesDoctor || (socket !== sourceSocket && matchesPatient);
+        }
+        return matchesPatient || (socket !== sourceSocket && matchesDoctor && !patientPhone);
+      },
+      [STOMP_DESTINATIONS.QUEUE_CALL_RESPONSE],
+      messageObj
+    );
   }
 
   /**
@@ -276,6 +418,7 @@ class TelehealthStompBroker {
 
 module.exports = {
   TelehealthStompBroker,
+  STOMP_DESTINATIONS,
   parseStompFrame,
   serializeStompFrame,
 };

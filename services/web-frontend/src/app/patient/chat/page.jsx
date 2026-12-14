@@ -6,7 +6,6 @@ import {
   Send,
   Sparkles,
   MapPin,
-  Globe,
   AlertTriangle,
   Building2,
   ArrowRight,
@@ -15,13 +14,15 @@ import {
   ShieldAlert,
   Bot,
   User,
-  Zap,
   MessageCircle,
   RefreshCw,
-  CheckCircle2,
-  Activity
+  PhoneCall,
+  HelpCircle,
+  WifiOff,
+  Stethoscope,
 } from 'lucide-react';
 import Link from 'next/link';
+import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 
 /* ─── Tiny markdown-to-JSX renderer for inline text ─── */
 function InlineText({ text }) {
@@ -46,548 +47,257 @@ function SectionIcon({ type, className }) {
   return <Sparkles className={className} />;
 }
 
-/* ─── Resilient Client-Side Clinical Fallback Synthesizer ─── */
-function getResilientLocalAdvice(query) {
-  const text = String(query || '').toLowerCase().trim();
+/* ─── Resilient Client-Side Clinical Fallback Synthesizer (mirrors vectorRAGEngine.js) ─── */
+const EMERGENCY_CONDITIONS = new Set(['chest_pain', 'trauma_abdominal', 'stroke', 'anaphylaxis']);
 
-  // 0. Conversational Greeting / Non-Clinical Check
-  const greetingWords = ['hello', 'hi', 'hey', 'namaste', 'namaskara', 'greetings', 'good morning', 'good afternoon', 'good evening', 'who are you', 'what can you do', 'how are you', 'thank you', 'thanks'];
-  const hasGreeting = greetingWords.some((g) => text === g || text.startsWith(g + ' ') || text.endsWith(' ' + g));
-  const hasSymptoms = ['pain', 'dard', 'novu', 'nusatet', 'fever', 'bukhar', 'jwara', 'cough', 'kemmu', 'vomit', 'stomach', 'head', 'tali', 'thale', 'chhati', 'chest', 'bleed'].some((w) => text.includes(w));
+function buildEmergencyRedFlags(extra = []) {
+  return [
+    ...extra,
+    'CALL EMERGENCY SERVICES (108 / 112) IMMEDIATELY if symptoms worsen, breathing becomes difficult, or consciousness drops.',
+  ];
+}
+
+function getResilientLocalAdvice(query) {
+  const raw = String(query || '').trim();
+  const text = raw.toLowerCase();
+
+  // 0. Greeting
+  const greetingWords = ['hello', 'hi', 'hey', 'namaste', 'namaskara', 'good morning', 'good evening', 'thanks', 'thank you'];
+  const hasGreeting = greetingWords.some((g) => text === g || text.startsWith(`${g} `));
+  const hasSymptoms = /(pain|dard|novu|nusatet|fever|bukhar|jwara|cough|kemmu|vomit|stomach|head|tali|thale|chhati|chest|bleed|breath|stroke|anaphylaxis|swelling)/i.test(text);
   if (hasGreeting && !hasSymptoms) {
     return {
+      intent: 'greeting',
       conditionTitle: 'Clinical AI Assistant',
       conditionSlug: 'greeting',
       detectedLang: 'English',
       isVernacular: false,
-      answer: 'Hello! I am your Clinical Medical AI Assistant. How can I help you today? Please describe your symptoms or any health questions you have.',
+      isEmergency: false,
+      redFlagsPresent: false,
+      answer: 'Hello! I am your Clinical Medical AI Assistant. Please describe your symptoms (including onset and severity) in English, Hinglish, or Kanglish.',
       sections: null,
-      followUps: [
-        'I have a headache and eye strain',
-        'Mujhe bukhar aur sar dard hai',
-        'Stomach ache and acid reflux',
-        'Nang tali nusatet',
-      ],
+      followUps: ['I have a headache and eye strain', 'Mujhe bukhar aur sar dard hai', 'Stomach ache and acid reflux', 'Nang tali nusatet'],
     };
   }
 
+  // 1. Emergency Intercepts: Chest Pain, Stroke, Anaphylaxis, Blunt Abdominal Trauma
   const isNegatedFall = /\b(not|didn't|did not|never|no)\s+(fall|fell|falling|injury|trauma|hit|accident|slip)\b/i.test(text);
-
-  // 1. Blunt Abdominal Trauma / Fall Injury
-  if (
-    !isNegatedFall &&
-    (text.includes('fall') || text.includes('fell') || text.includes('accident') || text.includes('injury') || text.includes('hit') || text.includes('chot') || text.includes('slip') || text.includes('trip')) &&
-    (text.includes('stomach') || text.includes('pet') || text.includes('abdomen') || text.includes('belly') || text.includes('hotte'))
-  ) {
+  if (!isNegatedFall && /(fall|fell|accident|injury|hit|chot|slip)/i.test(text) && /(stomach|pet|abdomen|belly|hotte)/i.test(text)) {
     return {
-      conditionTitle: 'Blunt Abdominal Trauma & Fall-Induced Internal Injury Assessment',
+      intent: 'clinical_triage',
+      conditionTitle: 'Blunt Abdominal Trauma & Fall-Induced Injury',
       conditionSlug: 'trauma_abdominal',
       detectedLang: 'English',
       isVernacular: false,
-      answer: 'Experiencing stomach or abdominal pain following a physical fall is a serious sign of potential blunt abdominal trauma. Even in the absence of surface cuts or visible bruising, blunt impact forces can cause abdominal wall contusion, hematoma, or internal organ injury to the spleen or liver. This requires immediate clinical trauma evaluation rather than digestive home care.',
+      isEmergency: true,
+      redFlagsPresent: true,
+      answer: 'Abdominal pain after a fall is a potential sign of blunt abdominal trauma or internal organ injury. Seek immediate trauma evaluation rather than digestive home care.',
       sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Rest in a comfortable lying position with knees slightly bent to reduce abdominal wall tension.',
-            'Apply a towel-wrapped cold ice pack to painful surface areas for 15 minutes to limit contusion swelling.',
-            'DO NOT ingest heavy meals, milk, or large volumes of water until evaluated by a trauma physician (in case urgent ultrasound or imaging is required).',
-            'Avoid pressing, massaging, or palpating the painful abdomen deeply.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'STRICTLY CONTRAINDICATED: Do NOT take Aspirin, Ibuprofen, Diclofenac, or NSAIDs — they inhibit clotting and heighten the risk of severe internal bleeding after trauma.',
-            'Paracetamol 650mg may only be taken if specifically approved by a trauma doctor.',
-            'Do NOT take digestive antacids, laxatives, or anti-spasmodic drugs for trauma pain.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate emergency hospital care (Call 108 / 112) if you observe:',
-          items: [
-            'Signs of hypovolemic shock: sudden dizziness, cold clammy skin, rapid weak pulse, or fainting.',
-            'Rigid, tense, "board-like" abdominal wall or severe rebound tenderness.',
-            'Visible bruising around the navel (Cullen\'s sign) or on the flanks (Grey Turner\'s sign).',
-            'Vomiting blood, blood in urine, or black tarry stools.'
-          ]
-        }
+        { heading: 'Care Guidance & Home Remedies', icon: 'home', items: ['Lie still with knees slightly bent; do NOT eat or drink heavily until evaluated.', 'Do NOT massage or press deeply on the abdomen.'] },
+        { heading: 'Recommended Over-The-Counter Options', icon: 'pill', items: ['STRICTLY CONTRAINDICATED: Do NOT take Aspirin, Ibuprofen, Diclofenac, or NSAIDs — they increase internal bleeding risk.'] },
+        { heading: 'Red Flag Warning Signs', icon: 'alert', subtext: 'Call 108 / 112 immediately if you observe:', items: buildEmergencyRedFlags(['Dizziness, cold clammy skin, fainting, rigid abdomen, or vomiting blood.']) },
       ],
-      followUps: [
-        'When is stomach pain after a fall considered a medical emergency?',
-        'Why are painkillers like Ibuprofen strictly forbidden after an injury or fall?',
-        'What tests do doctors perform to check for internal bleeding after a fall?'
-      ]
+      followUps: ['What tests check for internal bleeding after a fall?', 'Why are NSAIDs forbidden after trauma?'],
     };
   }
 
-  // 1b. Cephalea & Tension / Migraine Headache (Isolated)
-  if (
-    (text.includes('head') || text.includes('sar') || text.includes('tale') || text.includes('tali') || text.includes('thale') || text.includes('migraine')) &&
-    (text.includes('pain') || text.includes('dard') || text.includes('novu') || text.includes('nusatet') || text.includes('panin') || text.includes('ache') || text.includes('headache') || text.includes('migraine'))
-  ) {
-    const isKanglish = text.includes('tali') || text.includes('thale') || text.includes('tale') || text.includes('nusatet');
-    const isHinglish = text.includes('sar') || text.includes('dard');
+  if (/(chest|chhati|ede novu)/i.test(text)) {
     return {
-      conditionTitle: 'Cephalea & Tension / Migraine Headache Management',
-      conditionSlug: 'headache',
-      detectedLang: isKanglish ? 'Romanized Kannada (Kanglish)' : isHinglish ? 'Romanized Hindi (Hinglish)' : 'English',
-      isVernacular: isKanglish || isHinglish,
-      answer: isKanglish
-        ? 'Tale novu (headache) samanyavagi tanava, screen noduvudu athava dehydration-ninda aguttade. Shanta kotadiyalli aaram madi, neeru kudiyiri.'
-        : isHinglish
-        ? 'Sar dard hona aksar thakan, tanav ya paani ki kami ki wajah se hota hai. Shaant kamre mein aaram karna aur paani peena asardaar hota hai.'
-        : 'Experiencing head pain or a tension headache is commonly triggered by scalp/neck muscular contraction, prolonged screen exposure, dehydration, or stress. Resting in a quiet, low-light environment and rehydrating provide prompt relief.',
-      sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Retreat to a cool, dimly lit, silent room away from bright screens and noisy stimuli.',
-            'Hydration: Drink 500ml of cool water or electrolyte fluid immediately.',
-            'Apply an ice pack wrapped in a clean towel across your forehead or temples for 15-minute intervals.',
-            'Gently massage your neck and shoulder muscles to release cervical tension.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'Paracetamol 650mg or Ibuprofen 400mg taken with a full glass of water.',
-            'A small cup of warm tea or black coffee (caffeine provides mild cranial vasoconstriction).',
-            'Herbal balms containing menthol applied to temples for sensory cooling.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate emergency clinical care if you notice:',
-          items: [
-            'Sudden explosive "thunderclap" headache reaching maximum intensity within seconds.',
-            'Headache with stiff neck, high fever, mental confusion, or altered speech.',
-            'Focal neurological deficits: unilateral weakness, vision loss, or facial numbness.'
-          ]
-        }
-      ],
-      followUps: [
-        'What is the difference between a tension headache and a migraine?',
-        'Does drinking water cure dehydration headaches?',
-        'When should I see a doctor for recurring headaches?'
-      ]
-    };
-  }
-
-  // 2. Compound: Migraine + Stomach / Nausea
-  if (
-    (text.includes('migraine') || text.includes('headache') || text.includes('sar dard') || text.includes('tale novu')) &&
-    (text.includes('stomach') || text.includes('pet') || text.includes('hotte') || text.includes('nausea') || text.includes('vomit') || text.includes('ulti'))
-  ) {
-    return {
-      conditionTitle: 'Migraine with Gastric Stasis & Abdominal Discomfort',
-      conditionSlug: 'migraine_gastric',
-      detectedLang: 'English',
-      isVernacular: false,
-      answer: 'Experiencing stomach pain, nausea, and cramping alongside a migraine is medically recognized as migraine-associated gastric stasis (or abdominal migraine). Neurochemical surges (notably serotonin and dopamine) stimulate the vagus nerve and slow stomach motility, causing nausea and delayed digestion alongside head pain.',
-      sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Rest in a completely dark, silent room away from screens, loud audio, and harsh food odors.',
-            'Apply an ice pack to your temples or neck while placing a lukewarm compress on your upper abdomen.',
-            'Sip cold ginger tea, electrolyte water, or peppermint water in small spoonfuls rather than gulping.',
-            'Avoid heavy, greasy, spicy, or acidic meals until acute nausea and gastric cramping settle down.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'Paracetamol 650mg is gentler on an irritated stomach than NSAIDs (take with a light cracker).',
-            'Domperidone 10mg or Ondansetron 4mg (if prescribed by a doctor) taken before analgesics aids absorption.',
-            'Antacid gel (Magaldrate + Simethicone) soothes burning epigastric distress.',
-            'CAUTION: Avoid taking high-dose Ibuprofen or Aspirin on an empty or severely upset stomach.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate emergency care if you notice:',
-          items: [
-            'Sudden explosive "thunderclap" headache reaching peak intensity in seconds.',
-            'Persistent projectile vomiting making it impossible to retain fluids for >12 hours.',
-            'Stiff neck accompanied by high fever or confusion.',
-            'Visual disturbances, slurred speech, or weakness on one side of the body.'
-          ]
-        }
-      ],
-      followUps: [
-        'Can dehydration trigger both migraine and stomach ache?',
-        'Which medicine works fastest for nausea with headache?',
-        'Should I try to eat anything or fast until it passes?',
-        'When does a migraine require emergency ER care?'
-      ]
-    };
-  }
-
-  // 2. Menstruation / Dysmenorrhea
-  if (
-    text.includes('menstruat') || text.includes('period') || text.includes('periods') || text.includes('masik') ||
-    text.includes('dysmenorrhea') || (text.includes('cramp') && (text.includes('pelvic') || text.includes('uterus') || text.includes('lower belly') || text.includes('time of month')))
-  ) {
-    return {
-      conditionTitle: 'Primary Dysmenorrhea (Menstrual Cramps & Pelvic Pain)',
-      conditionSlug: 'menstruation',
-      detectedLang: 'English',
-      isVernacular: false,
-      answer: 'Menstrual stomach pain and pelvic cramping are triggered by uterine prostaglandins that stimulate smooth-muscle contractions to shed the lining. These contractions temporarily constrict local blood vessels, radiating discomfort into your lower abdomen, pelvis, lower back, and thighs.',
-      sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Apply continuous heat (heating pad or hot water bottle at ~40°C) to your lower abdomen for 20 minutes (clinically proven as effective as mild analgesics).',
-            'Gentle pelvic yoga: child\'s pose, reclining butterfly, and cat-cow stretches release pelvic floor muscle tension.',
-            'Stay thoroughly hydrated with warm chamomile tea or warm water — dehydration amplifies uterine spasms.',
-            'Avoid excess caffeine, salty snacks, and carbonated beverages which exacerbate pelvic bloating.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'Ibuprofen 400mg taken with food every 6 to 8 hours (NSAIDs directly suppress prostaglandin production).',
-            'Buscopan (Hyoscine butylbromide 10mg) relieves spasmodic smooth-muscle abdominal cramps.',
-            'Mefenamic Acid 500mg TDS for up to 3 days if prescribed for severe dysmenorrhea.',
-            'Paracetamol 650mg is a gentle alternative if you experience gastric sensitivity to NSAIDs.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate clinical care if you notice:',
-          items: [
-            'Severe pelvic pain unresponsive to NSAIDs lasting more than 72 hours (requires endometriosis/fibroid workup).',
-            'Heavy menstrual bleeding soaking through one or more pads/tampons every hour for 2+ consecutive hours.',
-            'Fever above 101°F with foul-smelling vaginal discharge or severe pelvic tenderness.',
-            'Severe sudden dizziness, extreme pallor, or fainting spells.'
-          ]
-        }
-      ],
-      followUps: [
-        'Is Ibuprofen or Paracetamol better for menstrual cramps?',
-        'Does heat therapy really work as well as medicine?',
-        'Why does caffeine make period pain worse?',
-        'How can I tell the difference between normal cramps and endometriosis?'
-      ]
-    };
-  }
-
-  // 3. Body Pain / Muscle Soreness (DOMS)
-  if (
-    text.includes('workout') || text.includes('gym') || text.includes('exercise') || text.includes('muscle pain') ||
-    text.includes('badan dard') || text.includes('mai novu') || text.includes('soreness') || text.includes('lifting')
-  ) {
-    return {
-      conditionTitle: 'Delayed Onset Muscle Soreness (DOMS) & Myalgia',
-      conditionSlug: 'muscle_pain',
-      detectedLang: 'English',
-      isVernacular: false,
-      answer: 'Post-workout body soreness is typically Delayed Onset Muscle Soreness (DOMS), caused by micro-tears in muscle fibers and subsequent localized inflammatory repair. It usually peaks 24 to 48 hours after strenuous physical exertion and is a normal physiological adaptation.',
-      sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Active recovery: light 15-minute walking, easy cycling, or gentle dynamic mobility movements to flush out metabolic waste.',
-            'Contrast water therapy: alternate warm shower (2 mins) and cool water (30 secs) to boost muscular circulation.',
-            'Rehydrate aggressively with electrolytes (ORS, coconut water, sodium/potassium fluids).',
-            'Prioritize 8+ hours of sleep and high-protein nutrition (eggs, lentils, paneer, tofu) to accelerate tissue repair.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'Paracetamol 650mg after meals for systemic aches (preferred over heavy NSAIDs which can slow muscle protein synthesis).',
-            'Topical pain-relief gel (Diclofenac or Methyl Salicylate) massaged gently over tight muscle groups.',
-            'Magnesium glycinate supplement (200-300mg) at bedtime supports neuromuscular relaxation.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek urgent medical attention if you observe:',
-          items: [
-            'Tea-colored or dark brownish urine (CRITICAL: signs of rhabdomyolysis — seek emergency care immediately).',
-            'Severe localized swelling with tense, rock-hard firmness (compartment syndrome risk).',
-            'Audible pop or acute tearing sensation with complete joint inability.'
-          ]
-        }
-      ],
-      followUps: [
-        'Should I workout while I still have body soreness?',
-        'Does stretching help sore muscles recover faster?',
-        'What is rhabdomyolysis and how do I know if I have it?'
-      ]
-    };
-  }
-
-  // 4. Chest Pain / Cardiac Triage
-  if (text.includes('chest') || text.includes('chhati') || text.includes('ede novu')) {
-    return {
+      intent: 'clinical_triage',
       conditionTitle: 'Chest Discomfort Cardiopulmonary Triage',
       conditionSlug: 'chest_pain',
+      detectedLang: text.includes('chhati') ? 'Romanized Hindi (Hinglish)' : text.includes('ede novu') ? 'Romanized Kannada (Kanglish)' : 'English',
+      isVernacular: text.includes('chhati') || text.includes('ede novu'),
+      isEmergency: true,
+      redFlagsPresent: true,
+      answer: 'Chest pain or tightness requires immediate cardiopulmonary evaluation to rule out cardiac emergencies.',
+      sections: [
+        { heading: 'Immediate Stabilization', icon: 'home', items: ['Stop all exertion immediately and sit upright.', 'Loosen tight clothing around neck and chest.'] },
+        { heading: 'Medication Caution', icon: 'pill', items: ['Do NOT self-medicate with random painkillers until cardiac causes are ruled out.'] },
+        { heading: 'Red Flag Warning Signs', icon: 'alert', subtext: 'Call 108 / 112 immediately:', items: buildEmergencyRedFlags(['Crushing chest pressure, pain radiating to arm/jaw/back, cold sweats, or breathlessness.']) },
+      ],
+      followUps: ['How to tell acidity from cardiac chest pain?', 'What should I do while waiting for an ambulance?'],
+    };
+  }
+
+  if (/(stroke|facial droop|slurred speech|one side weak|paralysis)/i.test(text) || /(anaphylaxis|throat swelling|severe allergic|can't breathe|cannot breathe)/i.test(text)) {
+    const isStroke = /(stroke|facial droop|slurred speech|one side weak|paralysis)/i.test(text);
+    return {
+      intent: 'clinical_triage',
+      conditionTitle: isStroke ? 'Acute Neurological / Stroke Emergency' : 'Severe Allergic Reaction / Anaphylaxis',
+      conditionSlug: isStroke ? 'stroke' : 'anaphylaxis',
       detectedLang: 'English',
       isVernacular: false,
-      answer: 'Chest discomfort warrants prompt medical evaluation. While chest pain can stem from benign causes like musculoskeletal strain, GERD acid reflux, or panic attacks, cardiovascular etiologies must be excluded first.',
+      isEmergency: true,
+      redFlagsPresent: true,
+      answer: isStroke
+        ? 'Sudden facial droop, slurred speech, or unilateral weakness are critical stroke warning signs (FAST). Every minute matters — seek emergency hospital care now.'
+        : 'Throat swelling or acute breathing difficulty indicates potential anaphylaxis, a life-threatening emergency requiring immediate adrenaline/emergency support.',
       sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Cease all physical activity immediately; sit upright in a comfortable, supportive chair.',
-            'Loosen tight neckwear and clothing around your chest and waist.',
-            'Breathe slowly and rhythmically through your nose to relieve anxiety hyperventilation.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'If you have a known history of acid reflux / GERD: take an antacid liquid (Gelusil / Digene).',
-            'DO NOT take random analgesics if cardiovascular cause cannot be ruled out.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'CALL EMERGENCY SERVICES (108 / 112 / 911) IMMEDIATELY if you observe:',
-          items: [
-            'Crushing, heaviness, or tightening sensation across the chest.',
-            'Pain radiating into the left arm, neck, jaw, back, or upper abdomen.',
-            'Accompanied by cold sweating, severe breathlessness, lightheadedness, or nausea.'
-          ]
-        }
+        { heading: 'Red Flag Warning Signs', icon: 'alert', subtext: 'Emergency Action Required (108 / 112):', items: buildEmergencyRedFlags([isStroke ? 'Note exact symptom onset time for the emergency stroke team.' : 'Use prescribed epinephrine auto-injector if available and keep airway clear.']) },
       ],
-      followUps: [
-        'How can I differentiate between acidity heartburn and a heart attack?',
-        'What should I do while waiting for an emergency ambulance?'
-      ]
+      followUps: ['Call 108 / 112 Emergency Dispatch Guidance'],
     };
   }
 
-  // 5. Fever / Febrile illness
-  if (text.includes('fever') || text.includes('bukhar') || text.includes('jwara') || text.includes('chills')) {
-    const isHinglish = text.includes('bukhar');
-    const isKanglish = text.includes('jwara');
+  // 2. Clarification needed for vague / underspecified queries
+  const wordCount = text.split(/\s+/).filter(Boolean).length;
+  if (wordCount <= 2 && !/(fever|bukhar|jwara|cough|khansi|kemmu|headache|migraine)/i.test(text)) {
     return {
-      conditionTitle: 'Acute Febrile Syndrome & Pyrexia Care',
-      conditionSlug: 'fever',
-      detectedLang: isHinglish ? 'Hinglish (Hindi)' : isKanglish ? 'Kanglish (Kannada)' : 'English',
-      isVernacular: isHinglish || isKanglish,
-      answer: isHinglish
-        ? 'Bukhar sharir ki immune system ki ladayi hai jo sankramana ke khilaf hoti hai. Hydration banaye rakhna aur sahi samay par dawai lena zaroori hai.'
-        : isKanglish
-        ? 'Jwara shareerada rogani rodhaka shakthiya sanketavagide. Dharalavagi neeru kudiyiri mattu vishranti thegedukolli.'
-        : 'Fever is an immune response signaling that your body is actively combating an infectious agent. Keeping well-hydrated and managing body temperature safely is the clinical priority.',
-      sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Maintain aggressive oral hydration with ORS, clean water, coconut water, and warm broths.',
-            'Rest in a well-ventilated, comfortably temperate room; avoid heavy wool blankets.',
-            'Tepid sponge bathing with lukewarm water if temperature exceeds 101°F.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'Paracetamol 650mg every 6 to 8 hours with food (maximum 3g in 24 hours).',
-            'ORS sachets (WHO formula) dissolved in clean boiled water.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate clinical care if you notice:',
-          items: [
-            'Persistent high-grade fever (>102°F) for over 3 consecutive days.',
-            'Stiff neck, severe photophobia, or mental confusion.',
-            'Shortness of breath or blue-tinged lips.'
-          ]
-        }
-      ],
-      followUps: [
-        'What is the safest way to bring down a high fever fast?',
-        'How often can I safely take Paracetamol 650mg?'
-      ]
+      intent: 'clarification_needed',
+      conditionTitle: 'Clinical Assessment & Triage',
+      conditionSlug: 'clarification_needed',
+      detectedLang: 'English',
+      isVernacular: false,
+      isEmergency: false,
+      redFlagsPresent: false,
+      answer: 'To give you accurate triage guidance, could you share a bit more detail? Where is the symptom located, how long has it lasted, and do you have fever, vomiting, or breathing difficulty?',
+      sections: null,
+      followUps: ['I have had fever and cough for 2 days', 'I have a throbbing headache and nausea', 'Stomach pain after eating', 'No fever, just mild discomfort'],
     };
   }
 
-  // 6. Cough / Cold / Pharyngitis
-  if (text.includes('cough') || text.includes('khansi') || text.includes('kemmu') || text.includes('cold') || text.includes('throat') || text.includes('gale')) {
+  // 3. Core Outpatient Protocols (Headache, Fever, Cough, Stomach, General)
+  const isHi = /(bukhar|sar|dard|khansi|pet|ulti|dast|gale)/i.test(text);
+  const isKn = /(jwara|tale|tali|thale|kemmu|hotte|novu|nusatet)/i.test(text);
+  const detectedLang = isKn ? 'Romanized Kannada (Kanglish)' : isHi ? 'Romanized Hindi (Hinglish)' : 'English';
+
+  const protocols = [
+    {
+      match: /(head|sar|tale|tali|thale|migraine)/i,
+      slug: 'headache',
+      title: 'Cephalea & Tension / Migraine Headache Management',
+      answer: 'Headache is commonly linked to screen strain, dehydration, sleep deficit, or migraine. Rest in a quiet, dark room and hydrate promptly.',
+      home: ['Rest in a dimly lit, quiet room and drink 500ml water or ORS.', 'Apply a cool compress across temples and gently massage neck muscles.'],
+      otc: ['Paracetamol 650mg with water (avoid NSAIDs on an empty stomach).'],
+      flags: buildEmergencyRedFlags(['Sudden explosive thunderclap headache, stiff neck with high fever, or vision/speech changes.']),
+      followUps: ['Difference between migraine and tension headache?', 'When should I consult a doctor for headache?'],
+    },
+    {
+      match: /(fever|bukhar|jwara|chills)/i,
+      slug: 'fever',
+      title: 'Acute Febrile Syndrome & Pyrexia Care',
+      answer: 'Fever signals an active immune response. Prioritize oral hydration (ORS, water) and safe temperature monitoring.',
+      home: ['Drink 3+ liters of fluids/ORS daily and rest in a ventilated room.', 'Use tepid water sponging if temperature exceeds 101°F.'],
+      otc: ['Paracetamol 650mg every 6–8 hours after food (max 3g/24h). Avoid self-prescribed antibiotics or NSAIDs if dengue is suspected.'],
+      flags: buildEmergencyRedFlags(['Fever >102°F lasting >48–72 hours, rash, stiff neck, or breathlessness.']),
+      followUps: ['How often can I safely take Paracetamol 650mg?', 'When does fever require blood tests?'],
+    },
+    {
+      match: /(cough|khansi|kemmu|cold|throat|gale)/i,
+      slug: 'cough',
+      title: 'Upper Respiratory Tract Infection & Pharyngitis',
+      answer: 'Acute cough and throat irritation are typically viral or allergic. Mucosal hydration and steam inhalation speed recovery.',
+      home: ['Warm salt-water gargles 3x daily and 10-minute steam inhalation.', 'Sip warm ginger-honey water or clear broths.'],
+      otc: ['Cetirizine 10mg at bedtime for allergic runny nose; Paracetamol 650mg for throat pain/fever.'],
+      flags: buildEmergencyRedFlags(['Shortness of breath, noisy breathing, coughing blood, or inability to swallow fluids.']),
+      followUps: ['Why are antibiotics ineffective for viral colds?', 'Remedies for dry night-time cough?'],
+    },
+    {
+      match: /(stomach|pet|hotte|vomit|ulti|diarrhea|dast|acidity)/i,
+      slug: 'stomach',
+      title: 'Acute Gastrointestinal Upset & Gastroenteritis',
+      answer: 'Stomach discomfort, nausea, or loose stools require gut rest and continuous oral rehydration.',
+      home: ['Sip WHO-formula ORS in small frequent sips; follow bland BRAT diet.', 'Avoid spicy, oily, dairy, and caffeinated foods for 48 hours.'],
+      otc: ['WHO ORS sachets; Antacid gel for burning epigastric acidity.'],
+      flags: buildEmergencyRedFlags(['No urine >8 hours, bloody stools, high fever, or sharp lower-right abdominal pain.']),
+      followUps: ['How to prepare ORS properly?', 'When to resume normal meals?'],
+    },
+  ];
+
+  const matched = protocols.find((p) => p.match.test(text));
+  if (matched) {
     return {
-      conditionTitle: 'Upper Respiratory Tract Infection & Pharyngitis',
-      conditionSlug: 'cough',
-      detectedLang: text.includes('khansi') || text.includes('gale') ? 'Hinglish (Hindi)' : text.includes('kemmu') ? 'Kanglish (Kannada)' : 'English',
-      isVernacular: text.includes('khansi') || text.includes('kemmu') || text.includes('gale'),
-      answer: 'Acute cough and pharyngeal irritation are commonly caused by viral respiratory infections or allergic airway irritation. Supportive care and mucosal hydration promote rapid recovery.',
+      intent: 'clinical_triage',
+      conditionTitle: matched.title,
+      conditionSlug: matched.slug,
+      detectedLang,
+      isVernacular: isHi || isKn,
+      isEmergency: false,
+      redFlagsPresent: false,
+      answer: matched.answer,
       sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Warm salt-water gargles: 1/2 teaspoon salt in warm water, 3 times daily.',
-            'Steam inhalation for 10 minutes twice daily to thin airway secretions.',
-            'Warm ginger, honey, and herbal teas to coat inflamed mucosal membranes.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'Cetirizine 10mg at bedtime for allergic sneezing and runny nose.',
-            'Paracetamol 650mg for associated low-grade fever or throat discomfort.',
-            'Soothing throat lozenges containing amylmetacresol.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate clinical care if you observe:',
-          items: [
-            'Difficulty breathing or noisy stridor breathing.',
-            'Coughing up blood or rust-colored sputum.',
-            'Inability to swallow fluids or own saliva due to severe throat swelling.'
-          ]
-        }
+        { heading: 'Care Guidance & Home Remedies', icon: 'home', items: matched.home },
+        { heading: 'Recommended Over-The-Counter Options', icon: 'pill', items: matched.otc },
+        { heading: 'Red Flag Warning Signs', icon: 'alert', subtext: 'Seek immediate clinical care if you notice:', items: matched.flags },
       ],
-      followUps: [
-        'Why are antibiotics ineffective for common viral colds?',
-        'What natural remedies soothe dry night-time coughing?'
-      ]
+      followUps: matched.followUps,
     };
   }
 
-  // 7. Stomach / GI Upset
-  if (text.includes('stomach') || text.includes('pet') || text.includes('hotte') || text.includes('vomit') || text.includes('ulti') || text.includes('diarrhea') || text.includes('dast')) {
-    return {
-      conditionTitle: 'Acute Gastrointestinal Upset & Gastroenteritis',
-      conditionSlug: 'stomach',
-      detectedLang: text.includes('pet') || text.includes('ulti') || text.includes('dast') ? 'Hinglish (Hindi)' : 'English',
-      isVernacular: text.includes('pet') || text.includes('ulti') || text.includes('dast'),
-      answer: 'Digestive upset and stomach discomfort typically indicate acute gastroenteritis, food intolerance, or acid reflux. Resting your digestive tract while maintaining hydration is key.',
-      sections: [
-        {
-          heading: 'Care Guidance & Home Remedies',
-          icon: 'home',
-          items: [
-            'Follow the BRAT diet (Bananas, Rice, Applesauce, Toast) once nausea subsides.',
-            'Sip Oral Rehydration Salts (ORS) solution continuously in small mouthfuls.',
-            'Avoid dairy, fatty foods, spicy seasonings, and caffeine for 48 hours.'
-          ]
-        },
-        {
-          heading: 'Recommended Over-The-Counter Options',
-          icon: 'pill',
-          items: [
-            'WHO-formula ORS sachets dissolved in clean boiled-and-cooled water.',
-            'Antacid gel (Magaldrate + Simethicone) for burning epigastric acidity.',
-            'Probiotic capsules to help restore healthy gut microbiota.'
-          ]
-        },
-        {
-          heading: 'Red Flag Warning Signs',
-          icon: 'alert',
-          subtext: 'Seek immediate clinical care if you notice:',
-          items: [
-            'Severe dehydration: sunken eyes, dry mouth, no urination for >8 hours.',
-            'High fever accompanied by bloody stools (dysentery).',
-            'Severe localized pain in the lower right abdomen (appendicitis concern).'
-          ]
-        }
-      ],
-      followUps: [
-        'How do I properly prepare and drink ORS for stomach upset?',
-        'When is it safe to resume normal home-cooked meals?'
-      ]
-    };
-  }
-
-  // Default dynamic synthesizer referencing the query
-  const cleanSnippet = query.replace(/[\?\.!]/g, '').trim();
+  const cleanSnippet = raw.replace(/[?!.]/g, '').trim();
   return {
+    intent: 'clinical_triage',
     conditionTitle: `Clinical Assessment for "${cleanSnippet}"`,
     conditionSlug: 'general',
-    detectedLang: 'English',
-    isVernacular: false,
-    answer: `Thank you for sharing your health query regarding "${cleanSnippet}". When evaluating symptoms like these, clinical best practice focuses on identifying triggers, resting affected systems, and monitoring for red flags that warrant physician evaluation.`,
+    detectedLang,
+    isVernacular: isHi || isKn,
+    isEmergency: false,
+    redFlagsPresent: false,
+    answer: `Thank you for sharing your symptoms regarding "${cleanSnippet}". Please stay hydrated, monitor vitals, and book a teleconsultation if symptoms persist.`,
     sections: [
-      {
-        heading: 'Care Guidance & Home Remedies',
-        icon: 'home',
-        items: [
-          'Maintain adequate hydration: drink 2 to 3 liters of water and electrolyte fluids daily.',
-          'Record daily vitals and symptom changes in your health log.',
-          'Get 7 to 8 hours of uninterrupted rest to support cellular recovery.'
-        ]
-      },
-      {
-        heading: 'Recommended Over-The-Counter Options',
-        icon: 'pill',
-        items: [
-          'Paracetamol 650mg may be used for general aches or mild discomfort.',
-          'Antacid liquids or oral rehydration salts for gastrointestinal distress.',
-          'Always consult a physician before initiating any prescription treatment.'
-        ]
-      },
-      {
-        heading: 'Red Flag Warning Signs',
-        icon: 'alert',
-        subtext: 'Seek immediate medical attention if you notice:',
-        items: [
-          'Sudden chest pressure, acute breathlessness, or loss of consciousness.',
-          'High fever failing to reduce after 48 hours.',
-          'Sudden severe intractable pain or neurological changes.'
-        ]
-      }
+      { heading: 'Care Guidance & Home Remedies', icon: 'home', items: ['Drink 2–3L water/electrolytes daily and rest 7–8 hours.', 'Track temperature and symptom progression.'] },
+      { heading: 'Red Flag Warning Signs', icon: 'alert', subtext: 'Seek urgent care (108 / 112) if you notice:', items: buildEmergencyRedFlags(['High persistent fever, severe pain, chest pressure, or confusion.']) },
     ],
-    followUps: [
-      'What additional symptoms should I watch out for?',
-      'When should I schedule a tele-consultation with a doctor?'
-    ]
+    followUps: ['What additional symptoms should I watch out for?', 'When should I book a teleconsultation?'],
   };
 }
 
 /* ─── Rendered AI message card ─── */
 function AssistantMessage({ message, isLatest, onSelectPrompt }) {
   const hasSections = message.sections && message.sections.length > 0;
+  const isEmergencyMsg =
+    Boolean(message.isEmergency) ||
+    Boolean(message.redFlagsPresent) ||
+    EMERGENCY_CONDITIONS.has(message.detectedCondition);
+  const isClarificationMsg =
+    message.intent === 'clarification_needed' ||
+    message.detectedCondition === 'clarification_needed';
 
   return (
     <div
       className={`flex items-start gap-3 ${isLatest ? 'animate-slideIn' : ''}`}
     >
       {/* Avatar */}
-      <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/25 flex items-center justify-center shrink-0 mt-0.5">
-        <Bot className="w-4 h-4 text-blue-400" />
+      <div
+        className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
+          isEmergencyMsg
+            ? 'bg-rose-600/20 border-rose-500/40'
+            : isClarificationMsg
+            ? 'bg-amber-600/20 border-amber-500/40'
+            : 'bg-blue-600/20 border-blue-500/25'
+        }`}
+      >
+        {isEmergencyMsg ? (
+          <ShieldAlert className="w-4 h-4 text-rose-400" />
+        ) : isClarificationMsg ? (
+          <HelpCircle className="w-4 h-4 text-amber-400" />
+        ) : (
+          <Bot className="w-4 h-4 text-blue-400" />
+        )}
       </div>
 
       <div className="flex-1 min-w-0 max-w-[88%]">
         {/* Clean metadata header */}
-        <div className="flex items-center gap-2 mb-2 text-xs">
-          <span className="font-semibold text-blue-400">
-            {message.conditionTitle || "Clinical Assessment"}
+        <div className="flex flex-wrap items-center gap-2 mb-2 text-xs">
+          <span
+            className={`font-semibold ${
+              isEmergencyMsg ? 'text-rose-400' : isClarificationMsg ? 'text-amber-300' : 'text-blue-400'
+            }`}
+          >
+            {isClarificationMsg
+              ? 'Clinical Triage Clarification Needed'
+              : message.conditionTitle || 'Clinical Assessment'}
           </span>
           {message.detectedLang && (
             <span className="text-[10px] text-slate-400 px-1.5 py-0.5 rounded bg-slate-800/80">
               {message.detectedLang}
+            </span>
+          )}
+          {message.isOffline && (
+            <span className="text-[10px] text-amber-300 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 flex items-center gap-1">
+              <WifiOff className="w-3 h-3" />
+              Offline Fallback Mode
             </span>
           )}
           {message.ragTelemetry?.model && (
@@ -602,9 +312,55 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
           )}
         </div>
 
+        {/* High-Contrast Crimson Emergency Intercept Banner */}
+        {isEmergencyMsg && (
+          <div className="mb-3 p-3.5 rounded-xl bg-rose-950/90 border-2 border-rose-500 text-rose-100 shadow-lg space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5 animate-pulse" />
+              <div>
+                <div className="text-xs font-extrabold tracking-wide text-rose-200 uppercase">
+                  Emergency Medical Warning — Immediate Clinical Attention Required
+                </div>
+                <p className="text-[11px] text-rose-200/90 mt-0.5 leading-relaxed">
+                  High-risk red-flag symptoms detected. Do not delay emergency hospital evaluation.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="tel:108"
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                Call 108 Ambulance
+              </a>
+              <a
+                href="tel:112"
+                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                Call 112 Emergency
+              </a>
+              <Link
+                href="/patient/consultation"
+                className="px-3 py-1.5 rounded-lg bg-white text-rose-900 hover:bg-rose-100 text-xs font-bold flex items-center gap-1.5 transition"
+              >
+                <Stethoscope className="w-3.5 h-3.5" />
+                Book Urgent Doctor Consult
+              </Link>
+            </div>
+          </div>
+        )}
+
         {/* Narrative / Doctor Answer */}
         {message.answer && (
-          <div className="text-sm text-slate-200 leading-relaxed mb-3 bg-slate-900/60 border border-slate-800/80 rounded-xl p-3.5 shadow-sm">
+          <div
+            className={`text-sm text-slate-200 leading-relaxed mb-3 rounded-xl p-3.5 shadow-sm border ${
+              isClarificationMsg
+                ? 'bg-amber-500/10 border-amber-500/30'
+                : 'bg-slate-900/60 border-slate-800/80'
+            }`}
+          >
             <InlineText text={message.answer} />
           </div>
         )}
@@ -666,20 +422,33 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
           </p>
         )}
 
-        {/* Suggested Interactive Follow-up Questions */}
-        {message.followUps && message.followUps.length > 0 && (
+        {/* Suggested Interactive Follow-up Questions / Clarification Quick-Reply Chips */}
+        {((message.followUps && message.followUps.length > 0) || isClarificationMsg) && (
           <div className="mt-3.5 pt-3 border-t border-slate-800/80">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 mb-2">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>Suggested Follow-up Questions:</span>
+              {isClarificationMsg ? (
+                <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>
+                {isClarificationMsg ? 'Tap to Clarify Symptoms:' : 'Suggested Follow-up Questions:'}
+              </span>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {message.followUps.map((q, qi) => (
+              {(message.followUps?.length > 0
+                ? message.followUps
+                : ['Symptoms started today', 'I have a fever too', 'Pain is severe or worsening']
+              ).map((q, qi) => (
                 <button
                   key={qi}
                   type="button"
                   onClick={() => onSelectPrompt && onSelectPrompt(q)}
-                  className="text-left px-2.5 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-blue-500/40 text-xs text-blue-300 hover:text-white transition group flex items-center gap-1.5"
+                  className={`text-left px-2.5 py-1.5 rounded-lg border text-xs transition group flex items-center gap-1.5 ${
+                    isClarificationMsg
+                      ? 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-200 hover:text-white'
+                      : 'bg-slate-900/90 hover:bg-slate-800 border-slate-800 hover:border-blue-500/40 text-blue-300 hover:text-white'
+                  }`}
                 >
                   <span>{q}</span>
                   <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition shrink-0" />
@@ -767,6 +536,22 @@ export default function MultilingualChatPage() {
   const [surgeAlert, setSurgeAlert] = useState(null);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const sessionIdRef = useRef(null);
+
+  if (!sessionIdRef.current) {
+    if (typeof window !== 'undefined') {
+      const stored = window.sessionStorage.getItem('telehealth_chat_session_id');
+      if (stored) {
+        sessionIdRef.current = stored;
+      } else {
+        const created = `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        window.sessionStorage.setItem('telehealth_chat_session_id', created);
+        sessionIdRef.current = created;
+      }
+    } else {
+      sessionIdRef.current = `sess-${Date.now().toString(36)}`;
+    }
+  }
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -790,20 +575,36 @@ export default function MultilingualChatPage() {
     const userMsg = {
       id: `usr-${Date.now()}`,
       sender: 'user',
+      role: 'user',
       text: query,
+      content: query,
       pincode,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
+
+    const historyPayload = messages
+      .slice(-6)
+      .map((m) => ({
+        role: m.role || (m.sender === 'user' ? 'user' : 'assistant'),
+        content: m.content || m.text || m.answer || '',
+      }))
+      .filter((m) => m.content);
 
     setMessages((prev) => [...prev, userMsg]);
     setInputMessage('');
     setLoading(true);
 
     try {
-      const res = await fetch('http://localhost:8080/api/chat/message', {
+      const res = await fetch(`${BACKEND_BASE_URL}/api/chat/message`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: query, pincode, userId: 'patient-web' }),
+        body: JSON.stringify({
+          message: query,
+          pincode,
+          userId: 'patient-web',
+          sessionId: sessionIdRef.current,
+          history: historyPayload,
+        }),
       });
 
       if (!res.ok) {
@@ -811,18 +612,30 @@ export default function MultilingualChatPage() {
       }
 
       const data = await res.json();
+      const condSlug = data.detected_condition || data.condition || 'general';
+      const isEmergency = Boolean(
+        data.isEmergency ||
+        data.redFlagsPresent ||
+        data.rag_telemetry?.clinicalExtraction?.red_flags_present ||
+        EMERGENCY_CONDITIONS.has(condSlug)
+      );
 
       const botMsg = {
         id: `bot-${Date.now()}`,
         sender: 'assistant',
+        role: 'assistant',
         answer: data.answer,
+        content: data.answer,
         conditionTitle: data.condition_title || data.condition,
         sections: data.sections || null,
         followUps: data.followUps || [],
         ragTelemetry: data.rag_telemetry || null,
         disclaimer: data.disclaimer || null,
         detectedLang: data.detected_language,
-        detectedCondition: data.detected_condition,
+        detectedCondition: condSlug,
+        intent: data.intent || (condSlug === 'clarification_needed' ? 'clarification_needed' : 'clinical_triage'),
+        isEmergency,
+        redFlagsPresent: Boolean(data.redFlagsPresent || data.rag_telemetry?.clinicalExtraction?.red_flags_present),
         isVernacular: data.isVernacular,
         isOffline: false,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -846,13 +659,18 @@ export default function MultilingualChatPage() {
         {
           id: `bot-fallback-${Date.now()}`,
           sender: 'assistant',
+          role: 'assistant',
           answer: fallback.answer,
+          content: fallback.answer,
           conditionTitle: fallback.conditionTitle,
           sections: fallback.sections,
           followUps: fallback.followUps || [],
-          disclaimer: '⚠️ MANDATORY DISCLAIMER: AI clinical support guidance in resilient offline mode. Please consult a licensed physician or visit an emergency room if severe symptoms develop.',
+          disclaimer: '⚠️ MANDATORY DISCLAIMER: AI clinical support guidance in resilient offline mode. Please consult a licensed physician or call 108 / 112 if severe symptoms develop.',
           detectedLang: fallback.detectedLang,
           detectedCondition: fallback.conditionSlug,
+          intent: fallback.intent,
+          isEmergency: Boolean(fallback.isEmergency),
+          redFlagsPresent: Boolean(fallback.redFlagsPresent),
           isVernacular: fallback.isVernacular,
           isOffline: true,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),

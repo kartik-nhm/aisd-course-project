@@ -2,17 +2,16 @@
 
 import React from 'react';
 import Link from 'next/link';
-import Header from '../components/Header';
+import Header from '@/components/Header';
 import {
   Video,
   FileText,
   MessageSquare,
   Building2,
   Stethoscope,
+  Package,
   ArrowRight,
-  ShieldCheck,
-  Activity,
-  Sparkles
+  Sparkles,
 } from 'lucide-react';
 
 export default function UnifiedPlatformHome() {
@@ -45,6 +44,15 @@ export default function UnifiedPlatformHome() {
       href: '/patient/chat',
     },
     {
+      id: 'records',
+      title: 'Medical Records & Rx',
+      description: 'Access longitudinal EHR timelines, dynamic vitals, uploaded lab reports, and signed PDF prescriptions.',
+      icon: FileText,
+      color: 'bg-indigo-600',
+      action: 'View Health Records',
+      href: '/patient/records',
+    },
+    {
       id: 'pharmacy',
       title: 'Regional Outbreak Radar',
       description: 'Live disease surveillance monitoring local postal codes for infection surges and warning community pharmacies.',
@@ -53,6 +61,15 @@ export default function UnifiedPlatformHome() {
       action: 'Surge Alerts Radar',
       href: '/pharmacy/alerts',
     },
+    {
+      id: 'inventory',
+      title: 'Pharmacy Inventory',
+      description: 'Real-time shelf stock management, batch expiry tracking, and automated regional surge deficit restocking.',
+      icon: Package,
+      color: 'bg-amber-600',
+      action: 'Manage Shelf Stock',
+      href: '/pharmacy/inventory',
+    },
   ];
 
   return (
@@ -60,7 +77,7 @@ export default function UnifiedPlatformHome() {
       <Header />
 
       {/* Hero Section */}
-      <section className="py-16 sm:py-24 px-4 sm:px-6 max-w-4xl mx-auto text-center flex-1 flex flex-col justify-center">
+      <section className="py-16 sm:py-24 px-4 sm:px-6 max-w-5xl mx-auto text-center flex-1 flex flex-col justify-center">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-medium mx-auto mb-6">
           <Sparkles className="w-3.5 h-3.5" />
           <span>Unified Telemedicine & Clinical NLP</span>
@@ -87,10 +104,16 @@ export default function UnifiedPlatformHome() {
           >
             Vernacular AI Chat
           </Link>
+          <Link
+            href="/patient/records"
+            className="px-6 py-3 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 rounded-xl font-medium text-sm transition inline-flex items-center gap-2"
+          >
+            Medical Records & Rx
+          </Link>
         </div>
 
         {/* Feature Grid */}
-        <div className="mt-16 grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
+        <div className="mt-16 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-left">
           {features.map((f) => {
             const Icon = f.icon;
             return (

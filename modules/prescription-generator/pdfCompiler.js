@@ -46,6 +46,9 @@ function compilePrescriptionPDF(jsPDF, consultation) {
 
   const clinical = consultation.clinicalData || {};
   const medications = sanitizePrescriptionItems(clinical.prescription);
+  const consultationRef = consultation.consultationId || consultation._id || consultation.id || '';
+  const meetingUuid = consultation.meetingUuid || '';
+  const triage = consultation.triage || {};
 
   // Helper for text wrapping
   const printWrapped = (text, x, y, maxW, size = 10, style = 'normal', color = [15, 23, 42]) => {
@@ -66,6 +69,19 @@ function compilePrescriptionPDF(jsPDF, consultation) {
     return false;
   };
 
+  const printBulletSection = (heading, items, headingSize = 9, itemSize = 8.5, itemColor = [71, 85, 105]) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    checkPageBreak(18);
+    cursorY = printWrapped(heading, margin, cursorY, contentWidth, headingSize, 'bold', [15, 23, 42]);
+    cursorY += 1;
+    for (const entry of items) {
+      checkPageBreak(10);
+      cursorY = printWrapped(`• ${entry}`, margin + 4, cursorY, contentWidth - 4, itemSize, 'normal', itemColor);
+      cursorY += 1;
+    }
+    cursorY += 4;
+  };
+
   // 1. Clinic Header
   doc.setFillColor(15, 23, 42); // Slate 900
   doc.rect(margin, cursorY, contentWidth, 22, 'F');
@@ -73,7 +89,7 @@ function compilePrescriptionPDF(jsPDF, consultation) {
   doc.setFontSize(16);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(255, 255, 255);
-  doc.text(doctor.clinicName.toUpperCase(), margin + 6, cursorY + 9);
+  doc.text(String(doctor.clinicName || 'Smart Telehealth Virtual Clinic').toUpperCase(), margin + 6, cursorY + 9);
 
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
@@ -82,7 +98,7 @@ function compilePrescriptionPDF(jsPDF, consultation) {
 
   cursorY += 28;
 
-  // 2. Doctor Info & Visit Date (Side-by-Side)
+  // 2. Doctor Info, Visit Date & Consultation Reference (Side-by-Side)
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
@@ -92,13 +108,29 @@ function compilePrescriptionPDF(jsPDF, consultation) {
   doc.setTextColor(100, 116, 139);
   doc.text(`${doctor.specialty} | Reg: ${doctor.regNumber}`, margin, cursorY + 5);
 
-  const dateStr = `Date: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}`;
+  const parsedDate = consultation?.datetime ? new Date(consultation.datetime) : new Date();
+  const effectiveDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  const dateStr = `Date: ${effectiveDate.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}`;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
   doc.text(dateStr, pageWidth - margin - doc.getTextWidth(dateStr), cursorY);
 
-  cursorY += 12;
+  const refParts = [];
+  if (consultationRef) refParts.push(`ID: ${consultationRef}`);
+  if (meetingUuid) refParts.push(`Session: ${meetingUuid}`);
+  if (triage.severity) refParts.push(`Triage: ${triage.severity}`);
+  if (refParts.length > 0) {
+    const metaStr = refParts.join(' | ');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    const metaLines = doc.splitTextToSize(metaStr, 80);
+    doc.text(metaLines, pageWidth - margin, cursorY + 5, { align: 'right' });
+    cursorY += Math.max(12, 5 + metaLines.length * 3.5);
+  } else {
+    cursorY += 12;
+  }
 
   // Divider Line
   doc.setDrawColor(226, 232, 240);
@@ -130,32 +162,42 @@ function compilePrescriptionPDF(jsPDF, consultation) {
 
   // 4. Vitals Summary Bar (if available)
   const vitals = clinical.vitals || {};
-  if (vitals.bloodPressure || vitals.pulse || vitals.temperature || vitals.spo2) {
+  const bp = vitals.bloodPressure || vitals.bp || '';
+  const temp = vitals.temperature || vitals.temp || '';
+  const pulseRaw = String(vitals.pulse || '').trim();
+  const spo2Raw = String(vitals.spo2 || '').trim();
+  const pulseFormatted = pulseRaw ? (/bpm/i.test(pulseRaw) ? pulseRaw : `${pulseRaw} bpm`) : '--';
+  const spo2Formatted = spo2Raw ? (/%/.test(spo2Raw) ? spo2Raw : `${spo2Raw}%`) : '--';
+
+  if (bp || pulseRaw || temp || spo2Raw) {
     doc.setFillColor(241, 245, 249);
     doc.rect(margin, cursorY, contentWidth, 10, 'F');
     doc.setFontSize(8);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(51, 65, 85);
 
-    const vitalsStr = `VITALS: BP: ${vitals.bloodPressure || '--'} | Pulse: ${vitals.pulse || '--'} bpm | Temp: ${vitals.temperature || '--'} | SpO2: ${vitals.spo2 || '--'}%`;
+    const vitalsStr = `VITALS: BP: ${bp || '--'} | Pulse: ${pulseFormatted} | Temp: ${temp || '--'} | SpO2: ${spo2Formatted}`;
     doc.text(vitalsStr, margin + 5, cursorY + 6.5);
     cursorY += 15;
   }
 
-  // 5. Clinical Diagnosis & Chief Complaints
-  if (clinical.diagnosis && clinical.diagnosis.length > 0) {
-    cursorY = printWrapped('PROVISIONAL DIAGNOSIS:', margin, cursorY, contentWidth, 10, 'bold', [15, 23, 42]);
-    cursorY += 1;
-    for (const d of clinical.diagnosis) {
-      cursorY = printWrapped(`• ${d}`, margin + 4, cursorY, contentWidth - 4, 9, 'normal', [51, 65, 85]);
-      cursorY += 1;
-    }
-    cursorY += 4;
-  }
+  // 5. Presenting Symptoms & Provisional Diagnosis
+  printBulletSection('PRESENTING SYMPTOMS:', clinical.symptoms, 10, 9, [51, 65, 85]);
+  printBulletSection('PROVISIONAL DIAGNOSIS:', clinical.diagnosis, 10, 9, [51, 65, 85]);
 
   // 6. Formal Prescription (Rx) Table
+  checkPageBreak(24);
   cursorY = printWrapped('Rx - PRESCRIBED MEDICATIONS', margin, cursorY, contentWidth, 11, 'bold', [29, 78, 216]); // Royal Blue
   cursorY += 3;
+
+  // Column geometry inside contentWidth (174mm on A4)
+  const cols = {
+    num: { x: margin + 2, w: 8 },
+    med: { x: margin + 10, w: 54 },
+    freq: { x: margin + 66, w: 40 },
+    dur: { x: margin + 108, w: 22 },
+    inst: { x: margin + 132, w: 40 },
+  };
 
   // Table Header
   doc.setFillColor(224, 231, 255); // Indigo 100
@@ -164,69 +206,64 @@ function compilePrescriptionPDF(jsPDF, consultation) {
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(30, 58, 138);
 
-  doc.text('#', margin + 3, cursorY + 5);
-  doc.text('Medicine & Dosage', margin + 12, cursorY + 5);
-  doc.text('Frequency', margin + 75, cursorY + 5);
-  doc.text('Duration', margin + 120, cursorY + 5);
-  doc.text('Instructions', margin + 145, cursorY + 5);
+  doc.text('#', cols.num.x, cursorY + 5);
+  doc.text('Medicine & Dosage', cols.med.x, cursorY + 5);
+  doc.text('Frequency', cols.freq.x, cursorY + 5);
+  doc.text('Duration', cols.dur.x, cursorY + 5);
+  doc.text('Instructions', cols.inst.x, cursorY + 5);
 
   cursorY += 8;
 
-  // Table Rows
+  // Table Rows with wrapped text per column
   if (medications.length === 0) {
     cursorY = printWrapped('No prescription medications recorded for this session.', margin + 3, cursorY + 4, contentWidth, 9, 'italic', [100, 116, 139]);
     cursorY += 6;
   } else {
     for (const med of medications) {
-      checkPageBreak(14);
+      doc.setFontSize(8);
+      const medLines = doc.splitTextToSize(`${med.medicine} (${med.dosage})`, cols.med.w - 2);
+      const freqLines = doc.splitTextToSize(med.frequency || 'As directed', cols.freq.w - 2);
+      const durLines = doc.splitTextToSize(med.duration || 'As directed', cols.dur.w - 2);
+      const instLines = doc.splitTextToSize(med.instructions || 'With food', cols.inst.w - 2);
+
+      const maxLines = Math.max(medLines.length, freqLines.length, durLines.length, instLines.length, 1);
+      const lineHeight = 3.8;
+      const rowHeight = Math.max(9, maxLines * lineHeight + 4);
+
+      checkPageBreak(rowHeight + 2);
       doc.setFillColor(med.id % 2 === 0 ? 248 : 255, med.id % 2 === 0 ? 250 : 255, med.id % 2 === 0 ? 252 : 255);
-      doc.rect(margin, cursorY - 1, contentWidth, 9, 'F');
+      doc.rect(margin, cursorY - 1, contentWidth, rowHeight, 'F');
 
       doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
       doc.setTextColor(15, 23, 42);
 
-      doc.text(String(med.id), margin + 3, cursorY + 4);
+      doc.setFont('helvetica', 'normal');
+      doc.text(String(med.id), cols.num.x, cursorY + 4);
       doc.setFont('helvetica', 'bold');
-      doc.text(`${med.medicine} (${med.dosage})`, margin + 12, cursorY + 4);
+      doc.text(medLines, cols.med.x, cursorY + 4);
 
       doc.setFont('helvetica', 'normal');
-      doc.text(med.frequency, margin + 75, cursorY + 4);
-      doc.text(med.duration, margin + 120, cursorY + 4);
-      doc.text(med.instructions || 'With food', margin + 145, cursorY + 4);
+      doc.text(freqLines, cols.freq.x, cursorY + 4);
+      doc.text(durLines, cols.dur.x, cursorY + 4);
+      doc.text(instLines, cols.inst.x, cursorY + 4);
 
-      cursorY += 10;
+      cursorY += rowHeight + 1;
     }
   }
 
   cursorY += 6;
 
-  // 7. Lifestyle Advice & Follow-Up Plan
-  if (clinical.lifestyle_advice && clinical.lifestyle_advice.length > 0) {
-    checkPageBreak(20);
-    cursorY = printWrapped('ADVICE & DIETARY GUIDELINES:', margin, cursorY, contentWidth, 9, 'bold', [15, 23, 42]);
-    cursorY += 1;
-    for (const adv of clinical.lifestyle_advice) {
-      cursorY = printWrapped(`• ${adv}`, margin + 4, cursorY, contentWidth - 4, 8.5, 'normal', [71, 85, 105]);
-      cursorY += 1;
-    }
-    cursorY += 4;
-  }
+  // 7. Recommended Tests, Lifestyle Advice & Follow-Up Plan
+  printBulletSection('RECOMMENDED INVESTIGATIONS / TESTS:', clinical.tests_recommended);
+  printBulletSection('ADVICE & DIETARY GUIDELINES:', clinical.lifestyle_advice);
+  printBulletSection('FOLLOW-UP INSTRUCTIONS:', clinical.follow_up_plan);
 
-  if (clinical.follow_up_plan && clinical.follow_up_plan.length > 0) {
-    checkPageBreak(15);
-    cursorY = printWrapped('FOLLOW-UP INSTRUCTIONS:', margin, cursorY, contentWidth, 9, 'bold', [15, 23, 42]);
-    cursorY += 1;
-    for (const plan of clinical.follow_up_plan) {
-      cursorY = printWrapped(`• ${plan}`, margin + 4, cursorY, contentWidth - 4, 8.5, 'normal', [71, 85, 105]);
-      cursorY += 1;
-    }
-    cursorY += 6;
+  // 8. Doctor Signoff & Footer (computed relative to cursorY so it never overlaps content)
+  if (cursorY + 35 > pageHeight - margin) {
+    doc.addPage();
+    cursorY = margin;
   }
-
-  // 8. Doctor Signoff & Footer
-  checkPageBreak(30);
-  const signoffY = pageHeight - margin - 22;
+  const signoffY = Math.max(cursorY + 10, pageHeight - margin - 26);
   doc.setDrawColor(203, 213, 225);
   doc.line(pageWidth - margin - 50, signoffY, pageWidth - margin, signoffY);
 

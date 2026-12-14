@@ -1,7 +1,10 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import Header from '../../../components/Header';
+import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
+import Header from '@/components/Header';
+import { BACKEND_BASE_URL } from '@/lib/runtime-config';
+import { useAuth } from '@/lib/auth-context';
 import {
   FileText,
   Download,
@@ -9,99 +12,291 @@ import {
   User,
   Calendar,
   Stethoscope,
-  Activity,
-  CheckCircle2,
   Clock,
-  ArrowRight,
   ShieldCheck,
-  Building2
+  Search,
+  RefreshCw,
+  Upload,
+  Trash2,
+  Eye,
+  X,
+  ShieldAlert,
 } from 'lucide-react';
-import Link from 'next/link';
+
+function hasKnownAllergies(allergies) {
+  const val = String(allergies || '').trim();
+  if (!val) return false;
+  return !/^(none|none recorded|no known allergies|n\/a|nil|-)$/i.test(val);
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected file'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function PatientRecordsPage() {
-  const [phone, setPhone] = useState('9876543210');
-  const [patient, setPatient] = useState({
-    name: 'Kartik Narayana',
-    phone: '9876543210',
-    age: '22',
-    gender: 'Male',
-    bloodType: 'O+',
-    allergies: 'Penicillin, Cephalosporins',
-    pincode: '560001',
-  });
+  const { user, demoLogin, authFetch } = useAuth();
 
-  const [history, setHistory] = useState([
-    {
-      _id: 'consult-demo-001',
-      meetingUuid: 'meet-demo-101',
-      doctorName: 'Dr. Priya Sharma, MD',
-      doctorSpecialty: 'Cardiology & General Medicine',
-      datetime: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
-      summary_data: {
-        diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
-        symptoms: ['High fever (100.8 F)', 'Dry cough', 'Body aches', 'Scratchy throat', 'Fatigue'],
-        vitals: { bloodPressure: '118/76 mmHg', pulse: '78 bpm', spo2: '98%', temperature: '100.8°F' },
-        prescription: [
-          { drug: 'Paracetamol', dosage: '650mg', frequency: 'TDS (Three times daily)', duration: '3 days', instructions: 'After meals' },
-          { drug: 'Cetirizine', dosage: '10mg', frequency: 'OD (Once daily)', duration: '5 days', instructions: 'At bedtime' },
-          { drug: 'Saline Nasal Spray', dosage: '2 puffs', frequency: 'BD (Twice daily)', duration: '5 days', instructions: 'Both nostrils' },
-        ],
-        lifestyle_advice: ['Steam inhalation twice daily', 'Adequate fluid hydration (3L/day)', 'Complete bed rest'],
-        follow_up_plan: ['Virtual follow-up in 3 days if symptoms persist'],
-      },
-      triage: {
-        severity: 'Low',
-        rationale: 'Stable respiratory vitals (SpO2 98%) with localized upper respiratory symptoms',
-        recommendedUrgencyHours: 48,
-      },
-    },
-  ]);
+  const [phoneInput, setPhoneInput] = useState('9876543210');
+  const [activePhone, setActivePhone] = useState('9876543210');
+  const [patient, setPatient] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [documents, setDocuments] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [error, setError] = useState('');
 
-  const [loading, setLoading] = useState(false);
+  // Document upload state
+  const [docTitle, setDocTitle] = useState('');
+  const [docType, setDocType] = useState('Lab Report');
+  const [docFile, setDocFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [docError, setDocError] = useState('');
+  const [previewDoc, setPreviewDoc] = useState(null);
 
-  // Load records from backend
+  // Sync phone with signed-in patient if applicable
   useEffect(() => {
-    fetch(`http://localhost:8080/api/consultation/records/${phone}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.patient) setPatient(data.patient);
-        if (data.history && data.history.length > 0) {
-          setHistory(data.history);
-        }
-      })
-      .catch(() => {});
-  }, [phone]);
+    if (user?.phone && String(user.role || '').toLowerCase().includes('patient')) {
+      const cleaned = String(user.phone).trim();
+      setPhoneInput(cleaned);
+      setActivePhone(cleaned);
+    }
+  }, [user?.phone, user?.role]);
+
+  const fetchRecords = useCallback(async (targetPhone) => {
+    const cleanPhone = String(targetPhone || '').trim();
+    if (!cleanPhone) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await authFetch(
+        `${BACKEND_BASE_URL}/api/consultation/records/${encodeURIComponent(cleanPhone)}`
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Unable to load patient records');
+      }
+      setPatient(data.patient || null);
+      setHistory(Array.isArray(data.history) ? data.history : []);
+    } catch (err) {
+      setError(err.message || 'Failed to fetch patient health records');
+      setPatient(null);
+      setHistory([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [authFetch]);
+
+  const fetchDocuments = useCallback(async (targetPhone) => {
+    const cleanPhone = String(targetPhone || '').trim();
+    if (!cleanPhone) return;
+    setDocsLoading(true);
+    try {
+      const res = await authFetch(
+        `${BACKEND_BASE_URL}/api/consultation/records/${encodeURIComponent(cleanPhone)}/documents`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const list = Array.isArray(data) ? data : data.documents || [];
+        setDocuments(list);
+      } else {
+        setDocuments([]);
+      }
+    } catch {
+      setDocuments([]);
+    } finally {
+      setDocsLoading(false);
+    }
+  }, [authFetch]);
+
+  useEffect(() => {
+    fetchRecords(activePhone);
+    fetchDocuments(activePhone);
+  }, [activePhone, fetchRecords, fetchDocuments]);
+
+  const handleLookupSubmit = (e) => {
+    e.preventDefault();
+    if (phoneInput.trim()) {
+      setActivePhone(phoneInput.trim());
+    }
+  };
 
   const downloadPdf = (consultationId) => {
-    window.open(`http://localhost:8080/api/consultation/prescription/pdf/${consultationId}`, '_blank');
+    window.open(
+      `${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${encodeURIComponent(consultationId)}`,
+      '_blank'
+    );
   };
+
+  const handleUploadDocument = async (e) => {
+    e.preventDefault();
+    setDocError('');
+    if (!docTitle.trim() && !docFile) {
+      setDocError('Please enter a document title or select a file.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const resolvedName = docTitle.trim() || docFile?.name || 'Medical Document';
+      const resolvedType = docFile?.type || docType;
+      const endpoint = `${BACKEND_BASE_URL}/api/consultation/records/${encodeURIComponent(
+        activePhone
+      )}/documents`;
+
+      let res;
+      if (docFile) {
+        const formData = new FormData();
+        formData.append('file', docFile);
+        formData.append('fileName', resolvedName);
+        formData.append('title', resolvedName);
+        formData.append('fileType', resolvedType);
+
+        res = await authFetch(endpoint, {
+          method: 'POST',
+          body: formData,
+        });
+
+        // Fallback to JSON dataUrl payload if backend route expects JSON body
+        if (res.status === 400 || res.status === 415) {
+          const dataUrl = await readFileAsDataUrl(docFile);
+          res = await authFetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fileName: resolvedName,
+              fileType: resolvedType,
+              fileUrl: dataUrl,
+            }),
+          });
+        }
+      } else {
+        res = await authFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: resolvedName,
+            fileType: docType,
+            fileUrl: `data:text/plain;charset=utf-8,${encodeURIComponent(`${docType}: ${resolvedName}`)}`,
+          }),
+        });
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        setDocError('Authentication required to upload documents. Use 1-click Demo Patient sign-in below.');
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || data?.message || 'Document upload failed');
+      }
+
+      setDocTitle('');
+      setDocFile(null);
+      await fetchDocuments(activePhone);
+    } catch (err) {
+      setDocError(err.message || 'Unable to upload document');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDeleteDocument = async (doc) => {
+    const docId = doc.uuid || doc._id;
+    if (!docId) return;
+    setDocError('');
+    try {
+      const res = await authFetch(
+        `${BACKEND_BASE_URL}/api/consultation/records/${encodeURIComponent(
+          activePhone
+        )}/documents/${encodeURIComponent(docId)}`,
+        { method: 'DELETE' }
+      );
+      if (res.status === 401 || res.status === 403) {
+        setDocError('Sign in as Demo Patient (Kartik) to remove documents.');
+        return;
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error || data?.message || 'Failed to delete document');
+      }
+      await fetchDocuments(activePhone);
+    } catch (err) {
+      setDocError(err.message || 'Unable to delete document');
+    }
+  };
+
+  const latestVitals = history[0]?.summary_data?.vitals || {};
+  const allergyAlert = hasKnownAllergies(patient?.allergies);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       <Header />
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8">
-        {/* Page Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between pb-6 border-b border-slate-800 gap-4 mb-8">
+        {/* Page Header & Phone Lookup */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between pb-6 border-b border-slate-800 gap-4 mb-8">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-white">
               Patient Electronic Health Records
             </h1>
             <p className="text-sm text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Longitudinal consultation summaries, clinical vital history, and instant printable signed PDF prescription records.
+              Longitudinal consultation summaries, clinical vital history, uploaded lab reports, and signed PDF prescriptions.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <form onSubmit={handleLookupSubmit} className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="tel"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  placeholder="Patient phone"
+                  className="pl-8 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white font-mono w-36 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white transition"
+              >
+                Lookup
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  fetchRecords(activePhone);
+                  fetchDocuments(activePhone);
+                }}
+                className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
+                title="Refresh Records"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </form>
+
             <Link
               href="/patient/consultation"
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shadow-sm flex items-center gap-1.5 transition"
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shadow-sm flex items-center gap-1.5 transition"
             >
               <Stethoscope className="w-3.5 h-3.5" />
               New Telehealth Consultation
             </Link>
           </div>
         </div>
+
+        {error && (
+          <div className="mb-6 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
 
         {/* Patient Profile & Safety Card */}
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 mb-8">
@@ -111,51 +306,196 @@ export default function PatientRecordsPage() {
                 <User className="w-7 h-7" />
               </div>
               <div>
-                <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                  {patient.name}
+                <h2 className="text-lg font-bold text-white flex flex-wrap items-center gap-2">
+                  {patient?.name || (loading ? 'Loading patient...' : 'Patient Record')}
                   <span className="text-xs font-mono font-normal px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-                    Ph: {patient.phone}
+                    Ph: {patient?.phone || activePhone}
                   </span>
                 </h2>
                 <div className="text-xs text-slate-400 mt-1 flex flex-wrap gap-x-4 gap-y-1">
-                  <span>Age: <strong>{patient.age}</strong></span>
-                  <span>Gender: <strong>{patient.gender}</strong></span>
-                  <span>Blood Type: <strong>{patient.bloodType}</strong></span>
-                  <span>Region Pincode: <strong>{patient.pincode}</strong></span>
+                  <span>Age: <strong>{patient?.age || '—'}</strong></span>
+                  <span>Gender: <strong>{patient?.gender || '—'}</strong></span>
+                  <span>Blood Type: <strong>{patient?.bloodType || '—'}</strong></span>
+                  <span>Region Pincode: <strong>{patient?.pincode || '—'}</strong></span>
                 </div>
               </div>
             </div>
 
-            {/* Allergy Warning Pill */}
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-3 max-w-md">
-              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-              <div>
-                <strong className="block text-rose-200">Patient Recorded Drug Allergies:</strong>
-                <span>{patient.allergies}</span>
+            {/* Dynamic Allergy Banner */}
+            {allergyAlert ? (
+              <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-3 max-w-md">
+                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+                <div>
+                  <strong className="block text-rose-200">Patient Recorded Drug Allergies:</strong>
+                  <span>{patient.allergies}</span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-3 max-w-md">
+                <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div>
+                  <strong className="block text-emerald-200">Drug Allergy Status:</strong>
+                  <span>{patient?.allergies || 'No known drug allergies recorded'}</span>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Vitals Baseline Bar */}
+          {/* Dynamic Vitals Baseline Bar */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-6">
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Latest BP</span>
-              <span className="font-mono text-sm font-bold text-emerald-400">118/76 mmHg</span>
+              <span className="font-mono text-sm font-bold text-emerald-400">
+                {latestVitals.bloodPressure || latestVitals.bp || '—'}
+              </span>
             </div>
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Pulse</span>
-              <span className="font-mono text-sm font-bold text-emerald-400">78 bpm</span>
+              <span className="font-mono text-sm font-bold text-emerald-400">
+                {latestVitals.pulse || '—'}
+              </span>
             </div>
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">SpO2 Oxygen</span>
-              <span className="font-mono text-sm font-bold text-emerald-400">98%</span>
+              <span className="font-mono text-sm font-bold text-emerald-400">
+                {latestVitals.spo2 || '—'}
+              </span>
             </div>
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Temperature</span>
-              <span className="font-mono text-sm font-bold text-emerald-400">100.8°F</span>
+              <span className="font-mono text-sm font-bold text-emerald-400">
+                {latestVitals.temperature || latestVitals.temp || '—'}
+              </span>
             </div>
           </div>
         </div>
+
+        {/* Medical Documents & Lab Reports Section */}
+        <section className="bg-slate-900 border border-slate-800 rounded-3xl p-6 mb-8">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800 mb-5">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <FileText className="w-4 h-4 text-blue-400" />
+                Medical Documents & Lab Reports ({documents.length})
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Upload diagnostic lab reports, scans, or prior discharge summaries for physician review.
+              </p>
+            </div>
+
+            {!user && (
+              <button
+                type="button"
+                onClick={() => demoLogin('patient')}
+                className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Sign in as Demo Patient (Kartik)
+              </button>
+            )}
+          </div>
+
+          {docError && (
+            <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+              <span>{docError}</span>
+              {!user && (
+                <button
+                  type="button"
+                  onClick={() => demoLogin('patient')}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500 text-white text-[11px] font-semibold shrink-0"
+                >
+                  Demo Patient Sign-In
+                </button>
+              )}
+            </div>
+          )}
+
+          <form onSubmit={handleUploadDocument} className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-5">
+            <input
+              type="text"
+              value={docTitle}
+              onChange={(e) => setDocTitle(e.target.value)}
+              placeholder="Report title (e.g. CBC Blood Panel)"
+              className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            />
+            <select
+              value={docType}
+              onChange={(e) => setDocType(e.target.value)}
+              className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-blue-500"
+            >
+              <option value="Lab Report">Lab Report</option>
+              <option value="Imaging / X-Ray">Imaging / X-Ray</option>
+              <option value="Discharge Summary">Discharge Summary</option>
+              <option value="Prescription Scan">Prescription Scan</option>
+              <option value="Other">Other</option>
+            </select>
+            <input
+              type="file"
+              accept=".pdf,image/*,.txt"
+              onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+              className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 file:text-xs"
+            />
+            <button
+              type="submit"
+              disabled={uploading}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {uploading ? 'Uploading...' : 'Upload Report'}
+            </button>
+          </form>
+
+          {docsLoading ? (
+            <div className="text-xs text-slate-400 py-4 text-center">Loading documents...</div>
+          ) : documents.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-500">
+              No lab reports or medical documents uploaded yet for phone {activePhone}.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {documents.map((doc) => {
+                const docKey = doc.uuid || doc._id || doc.fileName;
+                return (
+                  <div
+                    key={docKey}
+                    className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{doc.fileName}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px]">
+                          {doc.fileType}
+                        </span>
+                        {doc.uploadedAt && (
+                          <span>{new Date(doc.uploadedAt).toLocaleDateString()}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(doc)}
+                        className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white transition"
+                        title="Preview / Download"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDocument(doc)}
+                        className="p-2 rounded-lg bg-slate-900 hover:bg-rose-600/20 text-slate-300 hover:text-rose-400 transition"
+                        title="Delete Document"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* Consultation Records Timeline */}
         <div className="space-y-6">
@@ -166,118 +506,223 @@ export default function PatientRecordsPage() {
             </h3>
           </div>
 
-          {history.map((record, index) => (
-            <div
-              key={record._id || index}
-              className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-6"
-            >
-              {/* Record Top Bar */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-800 gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
-                    <Stethoscope className="w-5 h-5" />
+          {loading ? (
+            <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl text-xs text-slate-400">
+              Loading longitudinal consultation records...
+            </div>
+          ) : history.length === 0 ? (
+            <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl">
+              <FileText className="w-10 h-10 text-slate-600 mx-auto mb-3" />
+              <h4 className="text-sm font-semibold text-slate-300">
+                No consultation records found for {activePhone}
+              </h4>
+              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                Start a teleconsultation or try looking up the seeded demo phone number <span className="font-mono text-slate-300">9876543210</span>.
+              </p>
+              <Link
+                href="/patient/consultation"
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition"
+              >
+                <Stethoscope className="w-3.5 h-3.5" />
+                Start Consultation
+              </Link>
+            </div>
+          ) : (
+            history.map((record, index) => (
+              <div
+                key={record._id || index}
+                className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-6"
+              >
+                {/* Record Top Bar */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-800 gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
+                      <Stethoscope className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-white">
+                        {record.doctorName || 'Dr. Priya Sharma, MD'}
+                      </h4>
+                      <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                        <Calendar className="w-3 h-3 text-slate-500" />
+                        <span>
+                          {new Date(record.datetime).toLocaleDateString()} at{' '}
+                          {new Date(record.datetime).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        <span>·</span>
+                        <span className="text-blue-400 font-mono text-[11px]">
+                          {record.meetingUuid}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-white">
-                      {record.doctorName || 'Dr. Priya Sharma, MD'}
-                    </h4>
-                    <div className="text-xs text-slate-400 flex items-center gap-2 mt-0.5">
-                      <Calendar className="w-3 h-3 text-slate-500" />
-                      <span>{new Date(record.datetime).toLocaleDateString()} at {new Date(record.datetime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                      <span>·</span>
-                      <span className="text-blue-400 font-mono text-[11px]">{record.meetingUuid}</span>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-mono">
+                      Triage: {record.triage?.severity || 'Low'}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => downloadPdf(record._id)}
+                      className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow-lg shadow-purple-600/20 flex items-center gap-2 transition"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Prescription (PDF)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Diagnosis & Symptoms Card */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                    <span className="text-xs text-slate-400 uppercase tracking-wider block font-medium mb-1">
+                      Clinical Diagnosis
+                    </span>
+                    <div className="text-sm font-semibold text-white">
+                      {record.summary_data?.diagnosis?.join(', ') || 'Clinical assessment recorded'}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                    <span className="text-xs text-slate-400 uppercase tracking-wider block font-medium mb-1">
+                      Reported Symptoms
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      {record.summary_data?.symptoms?.map((s, i) => (
+                        <span
+                          key={i}
+                          className="text-xs px-2.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300"
+                        >
+                          {s}
+                        </span>
+                      ))}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-mono">
-                    Triage: {record.triage?.severity || 'Low'}
-                  </span>
-
-                  {/* Download Prescription PDF Button */}
-                  <button
-                    type="button"
-                    onClick={() => downloadPdf(record._id)}
-                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow-lg shadow-purple-600/20 flex items-center gap-2 transition"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Download Prescription (PDF)
-                  </button>
-                </div>
-              </div>
-
-              {/* Diagnosis & Symptoms Card */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
-                  <span className="text-xs text-slate-400 uppercase tracking-wider block font-medium mb-1">
-                    Clinical Diagnosis
-                  </span>
-                  <div className="text-sm font-semibold text-white">
-                    {record.summary_data?.diagnosis?.join(', ') || 'Acute Upper Respiratory Tract Infection'}
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
-                  <span className="text-xs text-slate-400 uppercase tracking-wider block font-medium mb-1">
-                    Reported Symptoms
-                  </span>
-                  <div className="flex flex-wrap gap-1.5 mt-1">
-                    {record.summary_data?.symptoms?.map((s, i) => (
-                      <span key={i} className="text-xs px-2.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
-                        {s}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Prescribed Medications Table */}
-              <div>
-                <h5 className="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Official Prescribed Medications
-                </h5>
-                <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-900/80 border-b border-slate-800 text-slate-400 font-mono">
-                      <tr>
-                        <th className="p-3">Medicine Name</th>
-                        <th className="p-3">Dosage</th>
-                        <th className="p-3">Standard Frequency</th>
-                        <th className="p-3">Duration</th>
-                        <th className="p-3">Patient Instructions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800 text-slate-200">
-                      {record.summary_data?.prescription?.map((rx, i) => (
-                        <tr key={i} className="hover:bg-slate-900/40">
-                          <td className="p-3 font-semibold text-white">{rx.drug || rx.medicine}</td>
-                          <td className="p-3">{rx.dosage}</td>
-                          <td className="p-3 font-mono text-purple-400">{rx.frequency}</td>
-                          <td className="p-3">{rx.duration}</td>
-                          <td className="p-3 text-slate-400">{rx.instructions}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Doctor Guidance & Follow-up */}
-              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row justify-between gap-4 text-xs">
+                {/* Prescribed Medications Table */}
                 <div>
-                  <strong className="text-slate-300 block mb-1">Lifestyle & Home Care:</strong>
-                  <span className="text-slate-400">{record.summary_data?.lifestyle_advice?.join(' · ')}</span>
+                  <h5 className="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+                    Official Prescribed Medications
+                  </h5>
+                  <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-900/80 border-b border-slate-800 text-slate-400 font-mono">
+                          <tr>
+                            <th className="p-3">Medicine Name</th>
+                            <th className="p-3">Dosage</th>
+                            <th className="p-3">Standard Frequency</th>
+                            <th className="p-3">Duration</th>
+                            <th className="p-3">Patient Instructions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800 text-slate-200">
+                          {record.summary_data?.prescription?.map((rx, i) => (
+                            <tr key={i} className="hover:bg-slate-900/40">
+                              <td className="p-3 font-semibold text-white">
+                                {rx.drug || rx.medicine}
+                              </td>
+                              <td className="p-3">{rx.dosage}</td>
+                              <td className="p-3 font-mono text-purple-400">{rx.frequency}</td>
+                              <td className="p-3">{rx.duration}</td>
+                              <td className="p-3 text-slate-400">{rx.instructions}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
-                <div className="sm:text-right shrink-0">
-                  <strong className="text-slate-300 block mb-1">Recommended Follow-up:</strong>
-                  <span className="text-purple-400">{record.summary_data?.follow_up_plan?.[0] || 'In 3 days if symptoms persist'}</span>
+
+                {/* Doctor Guidance & Follow-up */}
+                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row justify-between gap-4 text-xs">
+                  <div>
+                    <strong className="text-slate-300 block mb-1">Lifestyle & Home Care:</strong>
+                    <span className="text-slate-400">
+                      {record.summary_data?.lifestyle_advice?.join(' · ') || '—'}
+                    </span>
+                  </div>
+                  <div className="sm:text-right shrink-0">
+                    <strong className="text-slate-300 block mb-1">Recommended Follow-up:</strong>
+                    <span className="text-purple-400">
+                      {record.summary_data?.follow_up_plan?.[0] || 'In 3 days if symptoms persist'}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </main>
+
+      {/* Document Preview / Download Modal */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-2xl w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-base font-bold text-white">{previewDoc.fileName}</h3>
+                <p className="text-xs text-slate-400">{previewDoc.fileType}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 max-h-96 overflow-auto flex items-center justify-center">
+              {String(previewDoc.fileUrl || '').startsWith('data:image/') ? (
+                <img
+                  src={previewDoc.fileUrl}
+                  alt={previewDoc.fileName}
+                  className="max-h-80 rounded-lg object-contain"
+                />
+              ) : String(previewDoc.fileUrl || '').includes('application/pdf') ? (
+                <iframe
+                  src={previewDoc.fileUrl}
+                  title={previewDoc.fileName}
+                  className="w-full h-80 rounded-lg"
+                />
+              ) : (
+                <div className="text-center py-8 text-xs text-slate-400 space-y-2">
+                  <FileText className="w-10 h-10 text-blue-400 mx-auto" />
+                  <p>Document ready for download.</p>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+              >
+                Close
+              </button>
+              {previewDoc.fileUrl && (
+                <a
+                  href={previewDoc.fileUrl}
+                  download={previewDoc.fileName || 'medical-document'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

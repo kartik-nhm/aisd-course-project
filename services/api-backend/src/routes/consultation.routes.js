@@ -1,26 +1,122 @@
 /**
- * Consultation, AI Scribe, and Prescription Routes
+ * Consultation, AI Scribe, EHR Documents, Audit Trail & Prescription Routes
  * Connects Module 1, Module 2, and Module 3 with the REST API.
  */
 
 const express = require('express');
 const multer = require('multer');
 const { jsPDF } = require('jspdf');
+const { v4: uuidv4 } = require('uuid');
 
 const Patient = require('../models/Patient');
 const DoctorProfile = require('../models/DoctorProfile');
 const ConsultationSummary = require('../models/ConsultationSummary');
-const { attachAuth, requireAuth } = require('../middleware/auth');
+const PatientDocument = require('../models/PatientDocument');
+const AuditLog = require('../models/AuditLog');
+const {
+  attachAuth,
+  requireAuth,
+  requireRoleIfAuthenticated,
+  recordAuditLog,
+} = require('../middleware/auth');
 const { env } = require('../config/env');
 
 // Import Domain Modules
-const { createConsultationRoom, DoctorAvailabilityRegistry } = require('../../../../modules/telehealth-signaling');
-const { processConsultationAudio, extractClinicalEntities, classifyConsultationSeverity } = require('../../../../modules/clinical-ai-scribe');
-const { compilePrescriptionPDF, sanitizePrescriptionItems, checkDrugAllergyConflict } = require('../../../../modules/prescription-generator');
+const {
+  createConsultationRoom,
+  DoctorAvailabilityRegistry,
+  STOMP_DESTINATIONS,
+} = require('../../../../modules/telehealth-signaling');
+const {
+  processConsultationAudio,
+  extractClinicalEntities,
+  classifyConsultationSeverity,
+} = require('../../../../modules/clinical-ai-scribe');
+const prescriptionModule = require('../../../../modules/prescription-generator');
+const {
+  compilePrescriptionPDF,
+  sanitizePrescriptionItems,
+  checkDrugAllergyConflict,
+} = prescriptionModule;
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024 } }); // 30MB audio limit
+const uploadAudio = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024 } });
+const uploadDocument = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
 router.use(attachAuth);
+
+const FALLBACK_SCHEDULE_X_REGEX = /\b(alprazolam|diazepam|lorazepam|clonazepam|zolpidem|morphine|fentanyl|oxycodone|tramadol|codeine|pentazocine|ketamine|methylphenidate|amphetamine|phenobarbital|secobarbital|nitrazepam|buprenorphine)\b/i;
+
+function runPrescriptionSafetySanitizer(prescription = []) {
+  if (typeof prescriptionModule.validateAndSanitizePrescription === 'function') {
+    const result = prescriptionModule.validateAndSanitizePrescription(prescription);
+    const allowed = result?.prescription || result?.sanitized || result?.items || (Array.isArray(result) ? result : []);
+    const excludedDrugs = result?.excludedDrugs || result?.excluded || [];
+    return { prescription: allowed, excludedDrugs };
+  }
+
+  const sanitized = sanitizePrescriptionItems(prescription);
+  const allowed = [];
+  const excludedDrugs = [];
+
+  for (const item of sanitized) {
+    if (FALLBACK_SCHEDULE_X_REGEX.test(item.medicine || '')) {
+      excludedDrugs.push({
+        medicine: item.medicine,
+        reason: 'Schedule X / Controlled substance excluded from telehealth prescription',
+      });
+    } else {
+      allowed.push(item);
+    }
+  }
+  return { prescription: allowed, excludedDrugs };
+}
+
+function enforcePatientOwnershipOrRole(req, res, patientPhone, allowedRoles = ['patient', 'doctor']) {
+  if (!req.auth) {
+    if (env.STRICT_RBAC) {
+      res.status(401).json({ message: 'Authentication required' });
+      return false;
+    }
+    return true;
+  }
+  if (!allowedRoles.includes(req.auth.role)) {
+    res.status(403).json({ message: 'Forbidden: Insufficient privileges' });
+    return false;
+  }
+  if (req.auth.role === 'patient') {
+    const authPhone = String(req.auth.phone || req.auth.subject || '').trim();
+    const targetPhone = String(patientPhone || '').trim();
+    if (authPhone && targetPhone && authPhone !== targetPhone) {
+      res.status(403).json({ message: 'Forbidden: Patients can only access their own records' });
+      return false;
+    }
+  }
+  return true;
+}
+
+function broadcastDoctorAvailability(req, email, available) {
+  const stompBroker = req.app.get('stompBroker');
+  const topic = STOMP_DESTINATIONS?.TOPIC_DOCTOR_AVAILABILITY || '/topic/doctors/availability';
+  if (stompBroker && typeof stompBroker.broadcastToTopic === 'function') {
+    stompBroker.broadcastToTopic(topic, {
+      email: String(email).toLowerCase().trim(),
+      available,
+      timestamp: new Date().toISOString(),
+    });
+  }
+}
+
+async function resolveDoctorMetadata(doctorEmail, fallbackName = '') {
+  const normalized = String(doctorEmail || '').toLowerCase().trim();
+  const profile = normalized ? await DoctorProfile.findOne({ email: normalized }).lean() : null;
+  return {
+    doctorName: profile?.name || fallbackName || 'Attending Physician',
+    doctorSpecialty: profile?.specialty || 'General Medicine & Telehealth',
+    doctorRegNumber: profile?.regNumber || '',
+    clinicName: profile?.clinicName || 'Smart Telehealth Clinic',
+  };
+}
 
 /**
  * List all registered doctors and their real-time online status (Module 1).
@@ -39,16 +135,42 @@ router.get('/doctors', async (_req, res) => {
 });
 
 /**
- * Create a new video consultation session (Module 1).
+ * Create a new video consultation session (Module 1) and push invite to doctor STOMP queue.
  */
 router.post('/room/create', async (req, res) => {
   try {
-    const { patientPhone, doctorEmail } = req.body;
+    const { patientPhone, doctorEmail, patientName, allergies, scenario } = req.body || {};
+    const resolvedPhone = String(patientPhone || req.auth?.phone || '9876543210').trim();
+    const resolvedDoctor = String(doctorEmail || 'dr.priya@telehealth.org').toLowerCase().trim();
+
     const room = createConsultationRoom({
-      patientPhone: patientPhone || req.auth?.phone || '9876543210',
-      doctorEmail: doctorEmail || 'dr.priya@telehealth.org',
+      patientPhone: resolvedPhone,
+      doctorEmail: resolvedDoctor,
       jitsiDomain: process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.codequantum.in',
     });
+
+    const stompBroker = req.app.get('stompBroker');
+    if (doctorEmail && stompBroker && typeof stompBroker.pushDoctorCallInvite === 'function') {
+      let resolvedName = patientName || req.auth?.name || '';
+      let resolvedAllergies = allergies || '';
+      if (!resolvedName || !resolvedAllergies) {
+        const patient = await Patient.findOne({ phone: resolvedPhone }).lean();
+        if (patient) {
+          resolvedName = resolvedName || patient.name || '';
+          resolvedAllergies = resolvedAllergies || patient.allergies || '';
+        }
+      }
+      stompBroker.pushDoctorCallInvite({
+        doctorEmail: resolvedDoctor,
+        meetingUuid: room.meetingUuid,
+        roomId: room.roomId,
+        roomUrl: room.roomUrl,
+        patientPhone: resolvedPhone,
+        patientName: resolvedName,
+        allergies: resolvedAllergies,
+        scenario: scenario || '',
+      });
+    }
 
     return res.json({ success: true, room });
   } catch (error) {
@@ -59,22 +181,29 @@ router.post('/room/create', async (req, res) => {
 /**
  * Doctor availability status endpoints (Module 1).
  */
-router.post('/doctor-availability/set', (req, res) => {
+router.post('/doctor-availability/set', requireRoleIfAuthenticated(['doctor']), (req, res) => {
   const email = req.auth?.email || req.query.email || req.body?.email;
   if (!email) return res.status(400).json({ error: 'Doctor email required' });
   DoctorAvailabilityRegistry.setAvailable(email);
+  broadcastDoctorAvailability(req, email, true);
   return res.json({ email, available: true });
 });
 
-router.post('/doctor-availability/heartbeat', (req, res) => {
+router.post('/doctor-availability/heartbeat', requireRoleIfAuthenticated(['doctor']), (req, res) => {
   const email = req.auth?.email || req.query.email || req.body?.email;
-  if (email) DoctorAvailabilityRegistry.extendAvailability(email);
+  if (email) {
+    DoctorAvailabilityRegistry.extendAvailability(email);
+    broadcastDoctorAvailability(req, email, true);
+  }
   return res.json({ status: 'extended', email });
 });
 
-router.post('/doctor-availability/unset', (req, res) => {
+router.post('/doctor-availability/unset', requireRoleIfAuthenticated(['doctor']), (req, res) => {
   const email = req.auth?.email || req.query.email || req.body?.email;
-  if (email) DoctorAvailabilityRegistry.unsetAvailable(email);
+  if (email) {
+    DoctorAvailabilityRegistry.unsetAvailable(email);
+    broadcastDoctorAvailability(req, email, false);
+  }
   return res.json({ email, available: false });
 });
 
@@ -86,11 +215,10 @@ router.get('/doctor-availability/check', (req, res) => {
 
 /**
  * Run Simulated or Direct Text Scribing (Module 2).
- * Enables instant testing and browser demonstration without requiring live microphone audio.
  */
 router.post('/scribe/simulate', async (req, res) => {
   try {
-    const { transcript, patientPhone = '9876543210', doctorEmail = 'dr.priya@telehealth.org' } = req.body;
+    const { transcript, patientPhone = '9876543210' } = req.body || {};
     const sampleDialogue =
       transcript ||
       `Doctor: Good morning Kartik, what seems to be the primary complaint today?
@@ -101,19 +229,29 @@ Doctor: Let me check your vitals. Temperature is 101.2 F, Blood Pressure is 122/
 Doctor: Your respiratory rate and chest sound clear. This indicates an acute upper respiratory tract viral infection.
 Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at night for 5 days, and Saline Nasal Spray BD. Drink plenty of warm fluids and take rest.`;
 
-    // Clinical extraction
-    const clinicalData = await extractClinicalEntities({
+    const aiOptions = {
       transcript: sampleDialogue,
       apiKey: env.GOOGLE_API_KEY,
       model: env.GEMINI_MODEL,
-    });
+      tokenlabApiKey: env.TOKENLAB_API_KEY,
+      tokenlabApiBase: env.TOKENLAB_API_BASE,
+      tokenlabModel: env.TOKENLAB_MODEL,
+    };
 
-    // 4-level triage classification
-    const triage = await classifyConsultationSeverity(clinicalData, env.GOOGLE_API_KEY, env.GEMINI_MODEL);
+    const [clinicalData, triage] = await Promise.all([
+      extractClinicalEntities(aiOptions),
+      classifyConsultationSeverity(aiOptions),
+    ]);
 
-    // Cross-reference patient allergy profile if provided or on record
+    let excludedDrugs = [];
+    if (Array.isArray(clinicalData.prescription)) {
+      const sanitizedResult = runPrescriptionSafetySanitizer(clinicalData.prescription);
+      clinicalData.prescription = sanitizedResult.prescription;
+      excludedDrugs = sanitizedResult.excludedDrugs;
+    }
+
     let allergyAnalysis = { hasConflict: false, conflicts: [] };
-    const patientAllergies = req.body.patientAllergies || (await Patient.findOne({ phone: patientPhone }))?.allergies || '';
+    const patientAllergies = req.body?.patientAllergies || (await Patient.findOne({ phone: patientPhone }))?.allergies || '';
     if (patientAllergies && clinicalData.prescription?.length > 0) {
       allergyAnalysis = checkDrugAllergyConflict(patientAllergies, clinicalData.prescription);
     }
@@ -124,6 +262,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
       clinicalData,
       triage,
       allergyAnalysis,
+      excludedDrugs,
     });
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -131,13 +270,14 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
 });
 
 /**
- * Process consultation audio stream via Module 2 (AssemblyAI + Gemini Scribe + Triage).
+ * Process consultation audio stream or transcript via Module 2.
  */
-router.post('/process-audio', upload.single('audio'), async (req, res) => {
+router.post('/process-audio', uploadAudio.single('audio'), async (req, res) => {
   try {
     const meetingUuid = String(req.query.meetingUuid || req.body?.meetingUuid || req.query.meetingId || req.body?.meetingId || `meet-${Date.now()}`).trim();
     const patientPh = String(req.query.patientPhone || req.body?.patientPhone || req.query.phnumber || req.body?.phnumber || req.auth?.phone || '9876543210').trim();
     const docEmail = String(req.query.doctorEmail || req.body?.doctorEmail || req.query.doctor_email || req.body?.doctor_email || req.auth?.email || 'dr.priya@telehealth.org').toLowerCase().trim();
+    const providedTranscript = String(req.body?.transcript || req.query?.transcript || '').trim();
 
     let scribeResult;
 
@@ -152,7 +292,7 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
           tokenlabApiKey: env.TOKENLAB_API_KEY,
           tokenlabApiBase: env.TOKENLAB_API_BASE,
           tokenlabModel: env.TOKENLAB_MODEL,
-          transcript: req.body?.transcript || req.query?.transcript || '',
+          transcript: providedTranscript,
         });
       } catch (aiError) {
         console.warn('[ConsultationRoute] Live STT fallback:', aiError.message);
@@ -160,40 +300,56 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
     }
 
     if (!scribeResult) {
-      // Heuristic fallback
+      const effectiveTranscript =
+        providedTranscript ||
+        `Doctor: Good day. Patient reported viral fever and upper respiratory congestion during consultation session ${meetingUuid || 'meet-live'}.\nDoctor: Prescribed Paracetamol 650mg and Cetirizine 10mg with hydration.`;
+
+      const aiOptions = {
+        transcript: effectiveTranscript,
+        apiKey: env.GOOGLE_API_KEY,
+        model: env.GEMINI_MODEL,
+        tokenlabApiKey: env.TOKENLAB_API_KEY,
+        tokenlabApiBase: env.TOKENLAB_API_BASE,
+        tokenlabModel: env.TOKENLAB_MODEL,
+      };
+
+      const [clinicalData, triage] = await Promise.all([
+        extractClinicalEntities(aiOptions),
+        classifyConsultationSeverity(aiOptions),
+      ]);
+
       scribeResult = {
-        transcript: `Doctor: Good day. Patient reported viral fever and upper respiratory congestion during consultation session ${meetingUuid || 'meet-live'}.\nDoctor: Prescribed Paracetamol 650mg and Cetirizine 10mg with hydration.`,
-        confidence: 0.94,
-        clinicalData: {
-          symptoms: ['Fever', 'Dry cough', 'General fatigue'],
-          diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
-          prescription: [
-            { medicine: 'Paracetamol', dosage: '650mg', frequency: 'TDS (Three times daily)', duration: '3 days', instructions: 'After meals' },
-            { medicine: 'Cetirizine', dosage: '10mg', frequency: 'OD (Once daily)', duration: '5 days', instructions: 'At bedtime' },
-          ],
-          vitals: { bloodPressure: '120/80 mmHg', pulse: '76 bpm', spo2: '98%', temperature: '100.4°F' },
-          lifestyle_advice: ['Rest in a warm room', 'Warm saline gargles', 'Adequate fluid intake'],
-          tests_recommended: ['CBC if fever exceeds 72 hours'],
-          follow_up_plan: ['Follow up if symptoms persist in 3 days'],
-        },
-        triage: { severity: 'Medium', rationale: 'Mild fever with stable oxygenation', recommendedUrgencyHours: 24 },
+        transcript: effectiveTranscript,
+        confidence: providedTranscript ? 0.98 : 0.94,
+        clinicalData,
+        triage,
         processedAt: new Date().toISOString(),
       };
     }
 
-    // Cross-reference patient allergy profile if provided or on record
+    let excludedDrugs = [];
+    if (Array.isArray(scribeResult.clinicalData?.prescription)) {
+      const sanitizedResult = runPrescriptionSafetySanitizer(scribeResult.clinicalData.prescription);
+      scribeResult.clinicalData.prescription = sanitizedResult.prescription;
+      excludedDrugs = sanitizedResult.excludedDrugs;
+    }
+
     let allergyAnalysis = { hasConflict: false, conflicts: [] };
     const patientAllergies = req.body?.patientAllergies || req.query?.patientAllergies || (await Patient.findOne({ phone: patientPh }))?.allergies || '';
     if (patientAllergies && scribeResult.clinicalData?.prescription?.length > 0) {
       allergyAnalysis = checkDrugAllergyConflict(patientAllergies, scribeResult.clinicalData.prescription);
     }
 
-    // Save structured consultation note to DB
+    const docMeta = await resolveDoctorMetadata(docEmail, req.auth?.name);
     const consultationDoc = await ConsultationSummary.create({
       meetingUuid: meetingUuid || `meet-${Date.now()}`,
       context: scribeResult.transcript,
       patient_phonenumber: patientPh,
       doctor_email_id: docEmail,
+      doctorName: docMeta.doctorName,
+      doctorRegNumber: docMeta.doctorRegNumber,
+      clinicName: docMeta.clinicName,
+      allergyCheckStatus: allergyAnalysis.hasConflict ? 'CONFLICT' : 'SAFE',
       summary_data: scribeResult.clinicalData,
       triage: scribeResult.triage,
       datetime: new Date(),
@@ -206,6 +362,7 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
       clinicalData: scribeResult.clinicalData,
       transcript: scribeResult.transcript,
       allergyAnalysis,
+      excludedDrugs,
     });
   } catch (error) {
     console.error('[ConsultationRoute] process-audio failed:', error);
@@ -213,43 +370,124 @@ router.post('/process-audio', upload.single('audio'), async (req, res) => {
   }
 });
 
-/**
- * Save / Issue Official Prescription and Clinical Note directly from Doctor Portal (Module 3).
- */
-router.post('/save-note', async (req, res) => {
-  try {
-    const {
-      patientPhone = '9876543210',
-      doctorEmail = 'dr.priya@telehealth.org',
-      meetingUuid = `meet-${Date.now()}`,
-      clinicalData,
-      triage,
-      transcript = '',
-    } = req.body;
+async function persistConsultationNote(req, existingDoc = null) {
+  const body = req.body || {};
+  const patientPhone = String(body.patientPhone || existingDoc?.patient_phonenumber || '9876543210').trim();
+  const doctorEmail = String(
+    body.doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || existingDoc?.doctor_email_id || 'dr.priya@telehealth.org'
+  )
+    .toLowerCase()
+    .trim();
+  const meetingUuid = String(body.meetingUuid || existingDoc?.meetingUuid || `meet-${Date.now()}`).trim();
+  const clinicalData = body.clinicalData ? JSON.parse(JSON.stringify(body.clinicalData)) : existingDoc?.summary_data;
+  const triage = body.triage || existingDoc?.triage || { severity: 'Low', rationale: 'Routine telehealth review', recommendedUrgencyHours: 48 };
+  const transcript = body.transcript !== undefined ? body.transcript : (existingDoc?.context || 'Direct consultation note created by doctor');
 
+  let excludedDrugs = [];
+  if (clinicalData && Array.isArray(clinicalData.prescription)) {
+    const sanitizedResult = runPrescriptionSafetySanitizer(clinicalData.prescription);
+    clinicalData.prescription = sanitizedResult.prescription;
+    excludedDrugs = sanitizedResult.excludedDrugs;
+  }
+
+  let allergyAnalysis = { hasConflict: false, conflicts: [] };
+  const patient = await Patient.findOne({ phone: patientPhone }).lean();
+  const patientAllergies = body.patientAllergies || patient?.allergies || '';
+  if (patientAllergies && clinicalData?.prescription?.length > 0) {
+    allergyAnalysis = checkDrugAllergyConflict(patientAllergies, clinicalData.prescription);
+  }
+
+  const docMeta = await resolveDoctorMetadata(doctorEmail, req.auth?.name);
+  const canSign = !req.auth || req.auth.role === 'doctor' || req.auth.role === 'admin';
+  const isSigned = canSign && body.isSigned !== undefined
+    ? Boolean(body.isSigned)
+    : Boolean(existingDoc?.isSigned);
+  const signedAt = isSigned
+    ? (body.signedAt ? new Date(body.signedAt) : existingDoc?.signedAt || new Date())
+    : null;
+  const allergyCheckStatus =
+    body.allergyOverride === true
+      ? 'OVERRIDDEN'
+      : body.allergyCheckStatus || (allergyAnalysis.hasConflict ? 'CONFLICT' : 'SAFE');
+
+  const payload = {
+    meetingUuid,
+    context: transcript,
+    patient_phonenumber: patientPhone,
+    doctor_email_id: doctorEmail,
+    doctorName: body.doctorName || existingDoc?.doctorName || docMeta.doctorName,
+    doctorRegNumber: body.doctorRegNumber || existingDoc?.doctorRegNumber || docMeta.doctorRegNumber,
+    clinicName: body.clinicName || existingDoc?.clinicName || docMeta.clinicName,
+    isSigned,
+    signedAt,
+    allergyCheckStatus,
+    summary_data: clinicalData,
+    triage,
+  };
+
+  let savedDoc;
+  if (existingDoc) {
+    savedDoc = await ConsultationSummary.findOneAndUpdate(
+      { _id: existingDoc._id },
+      { $set: payload },
+      { new: true }
+    );
+  } else {
+    savedDoc = await ConsultationSummary.create({
+      ...payload,
+      datetime: new Date(),
+    });
+  }
+
+  await recordAuditLog({
+    userId: req.auth?.subject || doctorEmail,
+    userRole: req.auth?.role || 'doctor',
+    action: existingDoc ? 'UPDATE_CONSULTATION_NOTE' : 'CREATE_CONSULTATION_NOTE',
+    resourceType: 'ConsultationSummary',
+    resourceId: String(savedDoc._id),
+    details: {
+      patientPhone,
+      meetingUuid,
+      isSigned,
+      allergyCheckStatus,
+      excludedDrugsCount: excludedDrugs.length,
+    },
+  });
+
+  return { doc: savedDoc, excludedDrugs, allergyAnalysis };
+}
+
+/**
+ * Save or update an Official Prescription and Clinical Note directly from Doctor Portal (Module 3).
+ * Prevents duplicate ConsultationSummary records when re-saving by consultationId or meetingUuid.
+ */
+router.post('/save-note', requireRoleIfAuthenticated(['doctor', 'patient']), async (req, res) => {
+  try {
+    const { consultationId, id, meetingUuid, clinicalData, patientPhone } = req.body || {};
     if (!clinicalData) {
       return res.status(400).json({ error: 'clinicalData is required' });
     }
 
-    // Sanitize prescription items
-    if (Array.isArray(clinicalData.prescription)) {
-      clinicalData.prescription = sanitizePrescriptionItems(clinicalData.prescription);
+    if (req.auth?.role === 'patient') {
+      const targetPhone = String(patientPhone || req.auth.phone || '').trim();
+      if (!enforcePatientOwnershipOrRole(req, res, targetPhone)) return;
     }
 
-    const doc = await ConsultationSummary.create({
-      meetingUuid,
-      context: transcript || 'Direct consultation note created by doctor',
-      patient_phonenumber: String(patientPhone).trim(),
-      doctor_email_id: String(doctorEmail).toLowerCase().trim(),
-      summary_data: clinicalData,
-      triage: triage || { severity: 'Low', rationale: 'Routine telehealth review', recommendedUrgencyHours: 48 },
-      datetime: new Date(),
-    });
+    const targetId = consultationId || id;
+    let existing = null;
+    if (targetId) {
+      existing = await ConsultationSummary.findById(targetId).lean();
+    } else if (meetingUuid) {
+      existing = await ConsultationSummary.findOne({ meetingUuid: String(meetingUuid).trim() }).lean();
+    }
 
+    const { doc, excludedDrugs, allergyAnalysis } = await persistConsultationNote(req, existing);
     return res.json({
       success: true,
       consultationId: doc._id,
       consultation: doc,
+      excludedDrugs,
+      allergyAnalysis,
     });
   } catch (error) {
     return res.status(500).json({ error: error.message });
@@ -257,19 +495,73 @@ router.post('/save-note', async (req, res) => {
 });
 
 /**
- * Retrieve patient's medical consultation history & allergy records.
+ * Update an existing ConsultationSummary note by ID (Module 3).
+ */
+router.put('/note/:id', requireRoleIfAuthenticated(['doctor', 'patient']), async (req, res) => {
+  try {
+    const existing = await ConsultationSummary.findById(req.params.id).lean();
+    if (!existing) {
+      return res.status(404).json({ error: 'Consultation note not found' });
+    }
+    if (req.auth?.role === 'patient' && !enforcePatientOwnershipOrRole(req, res, existing.patient_phonenumber)) {
+      return;
+    }
+
+    const { doc, excludedDrugs, allergyAnalysis } = await persistConsultationNote(req, existing);
+    return res.json({
+      success: true,
+      consultationId: doc._id,
+      consultation: doc,
+      excludedDrugs,
+      allergyAnalysis,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Retrieve patient's medical consultation history, doctor enrichment, allergy profile & documents.
  */
 router.get('/records/:patientPhone', async (req, res) => {
   try {
     const { patientPhone } = req.params;
-    const history = await ConsultationSummary.find({ patient_phonenumber: String(patientPhone) });
-    const patient = await Patient.findOne({ phone: String(patientPhone) });
+    if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+
+    const normalizedPhone = String(patientPhone).trim();
+    const [rawHistory, patient, documents, doctors] = await Promise.all([
+      ConsultationSummary.find({ patient_phonenumber: normalizedPhone }).sort({ datetime: -1 }).lean(),
+      Patient.findOne({ phone: normalizedPhone }).lean(),
+      PatientDocument.find({ patientPhoneNumber: normalizedPhone }).sort({ uploadedAt: -1 }).lean(),
+      DoctorProfile.find({}).lean(),
+    ]);
+
+    const doctorByEmail = new Map(doctors.map((d) => [String(d.email || '').toLowerCase(), d]));
+    const history = rawHistory.map((item) => {
+      const prof = doctorByEmail.get(String(item.doctor_email_id || '').toLowerCase());
+      return {
+        ...item,
+        doctorName: item.doctorName || prof?.name || 'Attending Physician',
+        doctorSpecialty: prof?.specialty || 'General Medicine & Telehealth',
+      };
+    });
+
+    if (req.auth) {
+      await recordAuditLog({
+        userId: req.auth.subject,
+        userRole: req.auth.role,
+        action: 'VIEW_PATIENT_RECORDS',
+        resourceType: 'Patient',
+        resourceId: normalizedPhone,
+        details: { visitsCount: history.length, documentsCount: documents.length },
+      });
+    }
 
     return res.json({
       success: true,
       patient: patient || {
         name: 'Patient',
-        phone: patientPhone,
+        phone: normalizedPhone,
         age: 'Adult',
         bloodType: 'N/A',
         allergies: 'None recorded',
@@ -277,7 +569,178 @@ router.get('/records/:patientPhone', async (req, res) => {
       },
       visitsCount: history.length,
       history,
+      documents,
     });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Upload a patient EHR document (stored as base64 dataUrl in memoryStorage or provided metadata).
+ */
+router.post(
+  '/records/:patientPhone/documents',
+  requireAuth(['patient', 'doctor']),
+  uploadDocument.single('file'),
+  async (req, res) => {
+    try {
+      const { patientPhone } = req.params;
+      if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+
+      const normalizedPhone = String(patientPhone).trim();
+      let fileName = req.body?.fileName;
+      let fileType = req.body?.fileType;
+      let fileUrl = req.body?.fileUrl;
+      let fileSize = Number(req.body?.fileSize || 0);
+
+      if (req.file) {
+        fileName = fileName || req.file.originalname;
+        fileType = fileType || req.file.mimetype || 'application/octet-stream';
+        fileUrl = `data:${fileType};base64,${req.file.buffer.toString('base64')}`;
+        fileSize = req.file.size;
+      }
+
+      if (!fileName || !fileUrl) {
+        return res.status(400).json({ error: 'File upload or fileName + fileUrl is required' });
+      }
+
+      const document = await PatientDocument.create({
+        patientPhoneNumber: normalizedPhone,
+        fileName: String(fileName).trim(),
+        fileType: String(fileType || 'application/pdf').trim(),
+        fileUrl: String(fileUrl),
+        fileSize,
+        uploadedBy: req.auth.subject || req.auth.email || normalizedPhone,
+        uuid: uuidv4(),
+        uploadedAt: new Date(),
+      });
+
+      await recordAuditLog({
+        userId: req.auth.subject,
+        userRole: req.auth.role,
+        action: 'UPLOAD_PATIENT_DOCUMENT',
+        resourceType: 'PatientDocument',
+        resourceId: document.uuid,
+        details: { patientPhone: normalizedPhone, fileName: document.fileName, fileType: document.fileType },
+      });
+
+      return res.status(201).json({ success: true, document });
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  }
+);
+
+/**
+ * List patient EHR documents.
+ */
+router.get('/records/:patientPhone/documents', async (req, res) => {
+  try {
+    const { patientPhone } = req.params;
+    if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+
+    const documents = await PatientDocument.find({ patientPhoneNumber: String(patientPhone).trim() })
+      .sort({ uploadedAt: -1 })
+      .lean();
+    return res.json({ success: true, documents });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Delete a patient EHR document by UUID.
+ */
+router.delete('/records/:patientPhone/documents/:uuid', requireAuth(['patient', 'doctor']), async (req, res) => {
+  try {
+    const { patientPhone, uuid } = req.params;
+    if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+
+    const normalizedPhone = String(patientPhone).trim();
+    const result = await PatientDocument.deleteOne({
+      patientPhoneNumber: normalizedPhone,
+      uuid: String(uuid).trim(),
+    });
+
+    if (!result || result.deletedCount === 0) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+
+    await recordAuditLog({
+      userId: req.auth.subject,
+      userRole: req.auth.role,
+      action: 'DELETE_PATIENT_DOCUMENT',
+      resourceType: 'PatientDocument',
+      resourceId: String(uuid).trim(),
+      details: { patientPhone: normalizedPhone },
+    });
+
+    return res.json({ success: true, deleted: true, uuid });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Update patient demographics & allergy profile.
+ */
+router.patch('/patient/:phone', requireAuth(['patient', 'doctor']), async (req, res) => {
+  try {
+    const { phone } = req.params;
+    if (!enforcePatientOwnershipOrRole(req, res, phone, ['patient', 'doctor'])) return;
+
+    const normalizedPhone = String(phone).trim();
+    const allowedFields = ['name', 'age', 'gender', 'bloodType', 'allergies', 'pincode'];
+    const updates = {};
+    for (const field of allowedFields) {
+      if (req.body && req.body[field] !== undefined) {
+        updates[field] = String(req.body[field]).trim();
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ error: 'No valid patient profile fields provided for update' });
+    }
+
+    const setOnInsert = { phone: normalizedPhone };
+    if (!updates.name) setOnInsert.name = req.auth?.name || 'Patient';
+
+    const updated = await Patient.findOneAndUpdate(
+      { phone: normalizedPhone },
+      { $set: updates, $setOnInsert: setOnInsert },
+      { new: true, upsert: true }
+    );
+
+    await recordAuditLog({
+      userId: req.auth.subject,
+      userRole: req.auth.role,
+      action: 'UPDATE_PATIENT_PROFILE',
+      resourceType: 'Patient',
+      resourceId: normalizedPhone,
+      details: { updatedFields: Object.keys(updates) },
+    });
+
+    return res.json({ success: true, patient: updated });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Query clinical & compliance audit logs (Doctor, Pharmacist, Admin).
+ */
+router.get('/audit-logs', requireAuth(['doctor', 'pharmacist', 'admin']), async (req, res) => {
+  try {
+    const { userId, resourceType, action } = req.query;
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+    const filter = {};
+    if (userId) filter.userId = String(userId).trim();
+    if (resourceType) filter.resourceType = String(resourceType).trim();
+    if (action) filter.action = String(action).trim();
+
+    const logs = await AuditLog.find(filter).sort({ timestamp: -1 }).limit(limit).lean();
+    return res.json({ success: true, count: logs.length, logs });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -289,34 +752,46 @@ router.get('/records/:patientPhone', async (req, res) => {
 router.get('/prescription/pdf/:consultationId', async (req, res) => {
   try {
     const { consultationId } = req.params;
-    const consultation = await ConsultationSummary.findById(consultationId);
+    const consultation = await ConsultationSummary.findById(consultationId).lean();
     if (!consultation) {
       return res.status(404).json({ error: 'Consultation record not found' });
     }
 
-    const patient = await Patient.findOne({ phone: consultation.patient_phonenumber });
-    const doctorProfile = await DoctorProfile.findOne({ email: consultation.doctor_email_id });
+    if (!enforcePatientOwnershipOrRole(req, res, consultation.patient_phonenumber, ['patient', 'doctor'])) return;
+
+    const [patient, doctorProfile] = await Promise.all([
+      Patient.findOne({ phone: consultation.patient_phonenumber }).lean(),
+      DoctorProfile.findOne({ email: consultation.doctor_email_id }).lean(),
+    ]);
 
     const docInstance = compilePrescriptionPDF(jsPDF, {
       doctor: {
-        name: doctorProfile?.name || 'Dr. Priya Sharma, MD',
+        name: consultation.doctorName || doctorProfile?.name || 'Attending Physician',
         specialty: doctorProfile?.specialty || 'General Medicine & Telehealth',
-        regNumber: doctorProfile?.regNumber || 'MCI-002914',
-        clinicName: doctorProfile?.clinicName || 'Smart Telehealth Virtual Clinic',
+        regNumber: consultation.doctorRegNumber || doctorProfile?.regNumber || 'Registered Medical Practitioner',
+        clinicName: consultation.clinicName || doctorProfile?.clinicName || 'Smart Telehealth Virtual Clinic',
       },
       patient: {
-        name: patient?.name || 'Kartik Narayana',
-        age: patient?.age || '22',
-        gender: patient?.gender || 'Male',
+        name: patient?.name || 'Patient',
+        age: patient?.age || 'N/A',
+        gender: patient?.gender || 'N/A',
         phone: consultation.patient_phonenumber,
-        bloodType: patient?.bloodType || 'O+',
+        bloodType: patient?.bloodType || 'N/A',
         allergies: patient?.allergies ? [patient.allergies] : [],
       },
       clinicalData: consultation.summary_data,
     });
 
-    const pdfBuffer = Buffer.from(docInstance.output('arraybuffer'));
+    await recordAuditLog({
+      userId: req.auth?.subject || consultation.patient_phonenumber,
+      userRole: req.auth?.role || 'anonymous',
+      action: 'EXPORT_PRESCRIPTION_PDF',
+      resourceType: 'ConsultationSummary',
+      resourceId: String(consultationId),
+      details: { patientPhone: consultation.patient_phonenumber, doctorEmail: consultation.doctor_email_id },
+    });
 
+    const pdfBuffer = Buffer.from(docInstance.output('arraybuffer'));
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="Prescription-${consultationId}.pdf"`);
     return res.send(pdfBuffer);

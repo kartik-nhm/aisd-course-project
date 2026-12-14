@@ -14,8 +14,9 @@ import {
   Stethoscope,
   Activity,
   User,
-  Radio,
   Download,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 import { JITSI_DOMAIN, BACKEND_BASE_URL } from '@/lib/runtime-config';
 
@@ -32,6 +33,8 @@ function VideoCallContent() {
   const audioChunksRef = useRef([]);
   const uploadInProgressRef = useRef(false);
   const pendingUploadRef = useRef(null);
+  const lastAudioBlobRef = useRef(null);
+  const hasEndedRef = useRef(false);
 
   // Session & Query parameters
   const [meetingId, setMeetingId] = useState('');
@@ -47,6 +50,7 @@ function VideoCallContent() {
   const [transcriptionStatus, setTranscriptionStatus] = useState(''); // '' | 'transcripting' | 'successful'
   const [scribeResult, setScribeResult] = useState(null);
   const [showSummaryModal, setShowSummaryModal] = useState(false);
+  const [uploadError, setUploadError] = useState(null);
 
   useEffect(() => {
     const urlMeetingId = searchParams.get('meetingId') || searchParams.get('roomId') || `TeleHealth-${Date.now().toString(36)}`;
@@ -82,8 +86,11 @@ function VideoCallContent() {
 
   // Upload recorded audio to backend for clinical AI scribing
   const uploadAudioToBackend = async (audioBlob) => {
+    lastAudioBlobRef.current = audioBlob;
     uploadInProgressRef.current = true;
     setIsProcessing(true);
+    setUploadError(null);
+    setTranscriptionStatus('transcripting');
 
     try {
       const formData = new FormData();
@@ -108,23 +115,71 @@ function VideoCallContent() {
       const response = await uploadPromise;
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error(errBody.error || `HTTP ${response.status}: ${response.statusText}`);
       }
 
       const result = await response.json();
       if (result.success) {
         setScribeResult(result);
         setShowSummaryModal(true);
+        setTranscriptionStatus('successful');
+        setTimeout(() => setTranscriptionStatus(''), 4000);
         return true;
       } else {
         throw new Error(result.error || 'Upload processing failed');
       }
     } catch (error) {
       console.error('[VideoCall] Audio upload error:', error);
+      setUploadError(error.message || 'Audio upload failed. Please retry.');
+      setTranscriptionStatus('');
       return false;
     } finally {
       uploadInProgressRef.current = false;
       pendingUploadRef.current = null;
+      setIsProcessing(false);
+    }
+  };
+
+  // Fallback clinical scribe extraction when no microphone audio chunks were captured
+  const runFallbackScribe = async () => {
+    lastAudioBlobRef.current = null;
+    setIsProcessing(true);
+    setUploadError(null);
+    setTranscriptionStatus('transcripting');
+
+    try {
+      const response = await fetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          meetingUuid: meetingId,
+          patientPhone: phoneNumber,
+          doctorEmail,
+          patientAllergies,
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error(errBody.error || `HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      const result = await response.json();
+      if (result.success) {
+        setScribeResult(result);
+        setShowSummaryModal(true);
+        setTranscriptionStatus('successful');
+        setTimeout(() => setTranscriptionStatus(''), 4000);
+        return true;
+      }
+      throw new Error(result.error || 'Clinical scribe fallback failed');
+    } catch (error) {
+      console.error('[VideoCall] Fallback scribe error:', error);
+      setUploadError(error.message || 'Clinical scribe failed. Please retry.');
+      setTranscriptionStatus('');
+      return false;
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -231,24 +286,18 @@ function VideoCallContent() {
       };
 
       mediaRecorder.onstop = async () => {
-        if (audioChunksRef.current.length === 0) {
-          // If chunks are empty, trigger direct scribe extraction
-          uploadAudioToBackend(new Blob(['fallback'], { type: 'audio/webm' }));
-          return;
+        try {
+          if (audioChunksRef.current.length === 0) {
+            // Avoid sending a dummy text blob to AssemblyAI when mic captured no audio
+            await runFallbackScribe();
+            return;
+          }
+
+          const audioBlob = new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' });
+          await uploadAudioToBackend(audioBlob);
+        } finally {
+          stream.getTracks().forEach((track) => track.stop());
         }
-
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' });
-        setTranscriptionStatus('transcripting');
-        const success = await uploadAudioToBackend(audioBlob);
-
-        if (success) {
-          setTranscriptionStatus('successful');
-          setTimeout(() => setTranscriptionStatus(''), 4000);
-        } else {
-          setTranscriptionStatus('');
-        }
-
-        stream.getTracks().forEach((track) => track.stop());
       };
 
       mediaRecorder.onerror = (event) => {
@@ -345,6 +394,8 @@ function VideoCallContent() {
               }
             },
             videoConferenceLeft: async () => {
+              if (hasEndedRef.current) return;
+              hasEndedRef.current = true;
               if (recordingRef.current) {
                 await stopRecording();
                 if (uploadInProgressRef.current && pendingUploadRef.current) {
@@ -355,6 +406,8 @@ function VideoCallContent() {
               }
             },
             readyToClose: async () => {
+              if (hasEndedRef.current) return;
+              hasEndedRef.current = true;
               if (recordingRef.current) {
                 await stopRecording();
                 if (uploadInProgressRef.current && pendingUploadRef.current) {
@@ -394,29 +447,29 @@ function VideoCallContent() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col relative overflow-hidden">
       {/* Top Session Status Bar */}
-      <header className="px-5 py-3.5 bg-slate-900/90 backdrop-blur border-b border-slate-800 flex items-center justify-between z-30">
-        <div className="flex items-center gap-3">
+      <header className="px-4 sm:px-5 py-3 bg-slate-900/90 backdrop-blur border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 z-30">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => router.back()}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition shrink-0"
             title="Return to previous screen"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
               <Stethoscope className="w-4 h-4" />
             </div>
-            <div>
-              <div className="text-xs font-bold text-white flex items-center gap-2">
-                <span>Room: {meetingId || 'Loading...'}</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white flex flex-wrap items-center gap-2">
+                <span className="truncate">Room: {meetingId || 'Loading...'}</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1 shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                   Jitsi WebRTC Live
                 </span>
               </div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-slate-400 truncate">
                 User: {userName} ({userRole}) · Patient Ph: {phoneNumber}
               </div>
             </div>
@@ -424,7 +477,7 @@ function VideoCallContent() {
         </div>
 
         {/* Ambient Recording & Scribe Action Controls */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Recording Badge */}
           {recording && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium">
@@ -491,12 +544,46 @@ function VideoCallContent() {
         </div>
       </header>
 
+      {/* Upload / Scribe Error Toast */}
+      {uploadError && (
+        <div className="mx-4 mt-3 px-4 py-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 flex flex-wrap items-center justify-between gap-3 z-30">
+          <div className="flex items-center gap-2 text-xs">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>
+              <strong>Scribe Processing Error:</strong> {uploadError}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isProcessing}
+              onClick={() =>
+                lastAudioBlobRef.current
+                  ? uploadAudioToBackend(lastAudioBlobRef.current)
+                  : runFallbackScribe()
+              }
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry Scribe
+            </button>
+            <button
+              type="button"
+              onClick={() => setUploadError(null)}
+              className="p-1 rounded-lg text-rose-300 hover:text-white hover:bg-rose-500/20 transition"
+              title="Dismiss"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Jitsi WebRTC Container */}
-      <main className="flex-1 w-full h-[calc(100vh-65px)] bg-slate-950 relative">
+      <main className="flex-1 min-h-0 w-full bg-slate-950 relative flex flex-col">
         <div
           ref={jitsiContainer}
-          className="w-full h-full bg-slate-950"
-          style={{ minHeight: 'calc(100vh - 65px)' }}
+          className="w-full flex-1 min-h-[360px] bg-slate-950"
         />
       </main>
 
