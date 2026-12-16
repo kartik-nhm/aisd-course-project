@@ -98,26 +98,22 @@ export default function Header() {
   ];
 
   return (
-    <header className="sticky top-0 z-50 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80">
+    <header className="sticky top-0 z-50 bg-slate-950 border-b border-slate-800">
       <div className="max-w-7xl w-full mx-auto px-4 sm:px-6">
         <div className="flex items-center justify-between h-16 gap-3">
           {/* Brand Identity */}
-          <Link href="/" className="flex items-center gap-2.5 shrink-0 group">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-600/30 group-hover:scale-105 transition-transform">
-              <Stethoscope className="w-4 h-4" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-semibold text-sm sm:text-base text-white tracking-tight whitespace-nowrap">
-                Smart Telehealth
-              </span>
-              <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                AI
-              </span>
-            </div>
+          <Link href="/" className="flex items-center gap-2.5 shrink-0" aria-label="Smart Telehealth home">
+            <svg viewBox="0 0 32 32" className="w-8 h-8" aria-hidden="true">
+              <rect width="32" height="32" rx="8" className="fill-blue-600" />
+              <path d="M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z" fill="#fff" />
+            </svg>
+            <span className="font-display font-semibold text-base text-white tracking-tight whitespace-nowrap">
+              Smart Telehealth
+            </span>
           </Link>
 
           {/* Navigation Items */}
-          <nav className="hidden xl:flex items-center gap-1 bg-slate-900/60 p-1 rounded-xl border border-slate-800/80">
+          <nav className="hidden xl:flex items-center gap-0.5">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
@@ -131,8 +127,8 @@ export default function Header() {
                   data-agent-label={`Navigate to ${item.label}`}
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                     isActive
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />

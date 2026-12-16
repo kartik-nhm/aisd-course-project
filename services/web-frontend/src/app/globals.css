@@ -1,12 +1,128 @@
 @import "tailwindcss";
 
+/*
+ * Night dispensary: a dark, green-tinted clinical palette.
+ * Every page was written against Tailwind's slate and blue scales, so we retune
+ * those two scales once here instead of editing each page.
+ *   slate -> pine-ink neutrals (never grey, always a hint of green)
+ *   blue  -> pharmacy green, the one brand colour
+ * Amber (elevated) and rose (critical) keep their meaning as state colours.
+ */
+@theme {
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-heading), var(--font-body), ui-sans-serif, system-ui, sans-serif;
+
+  --color-slate-50: #f3f7f5;
+  --color-slate-100: #e6eeea;
+  --color-slate-200: #cfdcd6;
+  --color-slate-300: #afc2ba;
+  --color-slate-400: #8aa498;
+  --color-slate-500: #6f8b7f;
+  --color-slate-600: #4a645a;
+  --color-slate-700: #334d43;
+  --color-slate-800: #223a31;
+  --color-slate-900: #152a23;
+  --color-slate-950: #0a1a16;
+
+  --color-blue-50: #eefbf4;
+  --color-blue-100: #ddf6ea;
+  --color-blue-200: #b6ebd2;
+  --color-blue-300: #86ddb5;
+  --color-blue-400: #4cc592;
+  --color-blue-500: #25a06c;
+  --color-blue-600: #178a5c;
+  --color-blue-700: #126d49;
+  --color-blue-800: #0f5539;
+  --color-blue-900: #0c3d2b;
+  --color-blue-950: #072a1e;
+}
+
 :root {
-  --background: #020617;
-  --foreground: #f8fafc;
+  --background: #0a1a16;
+  --foreground: #eef4ef;
+  color-scheme: dark;
+}
+
+html {
+  background: var(--background);
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1, "cv11" 1;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+/* Browser surfaces take the palette instead of shipping defaults */
+::selection {
+  background: #178a5c;
+  color: #ffffff;
+}
+
+:focus-visible {
+  outline: 2px solid #4cc592;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+input,
+textarea,
+select {
+  caret-color: #4cc592;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #334d43 transparent;
+}
+
+/* The one authored moment: a new alert slip drops in once, answering a real event. */
+@keyframes slip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.slip-in {
+  animation: slip-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Dispatch slip: a printed stock advisory with a torn lower edge. */
+.slip-edge {
+  --tooth: 9px;
+  mask-image: radial-gradient(circle at 50% 100%, transparent 4px, #000 4.5px);
+  mask-size: calc(var(--tooth) * 1.6) 100%;
+  mask-position: bottom;
+  mask-repeat: repeat-x;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
