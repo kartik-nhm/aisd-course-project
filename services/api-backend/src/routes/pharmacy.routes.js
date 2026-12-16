@@ -28,6 +28,9 @@ const {
   parseCanonicalMedicine,
   evaluateStatisticalSurveillance,
   estimatePharmacyDaysOfSupply,
+  isValidPincode,
+  rankPharmaciesByPincode,
+  getMedicineAvailability,
 } = require('../../../../modules/pharmacy-alerts');
 
 const router = express.Router();
@@ -261,6 +264,7 @@ async function dispatchDeduplicatedSurgeAlerts({
       PharmacyModel: Pharmacy,
       resendApiKey,
       senderEmail,
+      neighbourReach: env.PHARMACY_ALERT_NEIGHBOUR_REACH,
     });
 
     const created = await PharmacyAlert.create({
@@ -310,6 +314,62 @@ router.get('/list', async (req, res) => {
     if (pincode) filter.pincode = String(pincode).trim();
     const pharmacies = await Pharmacy.find(filter).lean();
     return res.json({ success: true, count: pharmacies.length, pharmacies });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Public pharmacy finder ranked by pincode proximity (no coordinates, so no distances).
+ * Same access level as GET /list (no auth required) so patients can use it.
+ * Exposes only name, address, phone, pincode, tier and a coarse availability label per medicine.
+ */
+router.get('/nearby', async (req, res) => {
+  try {
+    const pincode = String(req.query.pincode || '').trim();
+    if (!isValidPincode(pincode)) {
+      return res.status(400).json({ error: 'A valid 6-digit pincode is required' });
+    }
+
+    const medicines = String(req.query.medicines || '')
+      .split(',')
+      .map((m) => m.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 20;
+
+    const prefix = pincode.slice(0, 2);
+    const candidates = await Pharmacy.find({ pincode: { $regex: `^${prefix}` } }).lean();
+    const ranked = rankPharmaciesByPincode(pincode, candidates, { limit });
+    const now = new Date();
+
+    const pharmacies = ranked.map(({ pharmacy, tier, tierLabel }) => {
+      const entry = {
+        tier,
+        tierLabel,
+        name: pharmacy.name,
+        address: pharmacy.address || '',
+        phone: pharmacy.phone || '',
+        pincode: pharmacy.pincode,
+      };
+      if (medicines.length) {
+        entry.availability = medicines.map((medicine) => ({
+          medicine,
+          status: getMedicineAvailability(pharmacy.inventory || [], medicine, now),
+        }));
+      }
+      return entry;
+    });
+
+    return res.json({
+      success: true,
+      pincode,
+      medicines,
+      count: pharmacies.length,
+      pharmacies,
+    });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }

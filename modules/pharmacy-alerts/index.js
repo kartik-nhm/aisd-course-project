@@ -31,8 +31,10 @@ const {
   isBatchExpired,
   MEDICINE_ALIAS_TABLE,
 } = require('./inventoryManager');
+const pharmacyLocator = require('./pharmacyLocator');
 
 module.exports = {
+  ...pharmacyLocator,
   detectSurges,
   detectStatisticalSurges,
   evaluateStatisticalSurveillance,
