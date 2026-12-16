@@ -18,6 +18,7 @@ import {
   Menu,
   X,
   Sparkles,
+  MapPin,
 } from 'lucide-react';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
@@ -91,8 +92,10 @@ export default function Header() {
     { label: 'Overview', href: '/', icon: Activity, agentId: 'nav.link.overview' },
     { label: 'Consultation', href: '/patient/consultation', icon: Video, agentId: 'nav.link.consultation' },
     { label: 'Doctor Hub', href: '/doctor/queue', icon: Stethoscope, agentId: 'nav.link.doctor-hub' },
+    { label: 'My Patients', href: '/doctor/patients', icon: UserCheck, agentId: 'nav.link.doctor-patients' },
     { label: 'AI Chat', href: '/patient/chat', icon: MessageSquare, agentId: 'nav.link.ai-chat' },
     { label: 'Records & Rx', href: '/patient/records', icon: FileText, agentId: 'nav.link.records' },
+    { label: 'Find Pharmacy', href: '/patient/pharmacies', icon: MapPin, agentId: 'nav.link.find-pharmacy' },
     { label: 'Pharmacy Radar', href: '/pharmacy/alerts', icon: Building2, agentId: 'nav.link.pharmacy-alerts' },
     { label: 'Inventory', href: '/pharmacy/inventory', icon: Package, agentId: 'nav.link.inventory' },
   ];
