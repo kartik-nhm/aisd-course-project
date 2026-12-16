@@ -60,6 +60,41 @@ function formatDiarized(entries = []) {
     .join('\n');
 }
 
+const PAUSE_SPLIT_SECONDS = 1.5;
+
+/**
+ * Reads timing from the job output and returns [{text, start, end}] in seconds.
+ * Sarvam's "segment" granularity can return one long segment for a whole utterance run,
+ * so word-level timing is preferred and grouped into phrases wherever the speaker
+ * pauses for PAUSE_SPLIT_SECONDS or more. Returns [] when the output carries no timing.
+ */
+function extractSegments(data, pauseSeconds = PAUSE_SPLIT_SECONDS) {
+  const clean = (list) =>
+    (Array.isArray(list) ? list : [])
+      .map((x) => ({
+        text: String(x?.text ?? x?.transcript ?? '').trim(),
+        start: Number(x?.start ?? x?.start_time_seconds),
+        end: Number(x?.end ?? x?.end_time_seconds),
+      }))
+      .filter((x) => x.text && Number.isFinite(x.start));
+
+  const words = clean(data?.words);
+  if (words.length > 0) {
+    const groups = [];
+    for (const w of words) {
+      const last = groups[groups.length - 1];
+      if (last && w.start - last.end < pauseSeconds) {
+        last.text += ` ${w.text}`;
+        if (Number.isFinite(w.end)) last.end = w.end;
+      } else {
+        groups.push({ ...w, end: Number.isFinite(w.end) ? w.end : w.start });
+      }
+    }
+    return groups;
+  }
+  return clean(data?.segments);
+}
+
 /**
  * @param {Buffer} audioBuffer
  * @param {object} opts
@@ -78,6 +113,7 @@ async function transcribeWithSarvam(audioBuffer, opts = {}) {
     languageCode = 'unknown',
     mode = 'transcribe',
     numSpeakers = 2,
+    withTimestamps = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
   } = opts;
 
@@ -98,8 +134,10 @@ async function transcribeWithSarvam(audioBuffer, opts = {}) {
         model: 'saaras:v4',
         mode,
         languageCode,
-        withDiarization: true,
+        // One speaker (a single participant's own microphone) needs no diarization.
+        withDiarization: numSpeakers !== 1,
         numSpeakers,
+        ...(withTimestamps ? { timestampGranularity: 'word' } : {}),
       });
       await job.uploadFiles([inputPath]);
       await job.start();
@@ -121,9 +159,11 @@ async function transcribeWithSarvam(audioBuffer, opts = {}) {
     const text = formatDiarized(entries) || plain;
     if (!text) throw new Error('No speech was detected in the recording');
 
+    const segments = extractSegments(data);
     return {
       text,
       provider: 'sarvam',
+      segments,
       languageCode: data?.language_code || null,
       utterances: entries.map((e) => ({
         speaker: `Speaker ${Number(e.speaker_id) + 1}`,
@@ -138,4 +178,4 @@ async function transcribeWithSarvam(audioBuffer, opts = {}) {
   }
 }
 
-module.exports = { transcribeWithSarvam, extensionForMime, formatDiarized };
+module.exports = { transcribeWithSarvam, extractSegments, extensionForMime, formatDiarized };

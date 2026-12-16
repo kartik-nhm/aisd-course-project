@@ -31,6 +31,7 @@ import {
   WEBSOCKET_URL,
 } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { startOwnMicRecording, uploadOwnTrack, finalizeTracks } from '@/lib/own-mic-recorder';
 import { useCopilot, toAgentSlug } from '@/lib/copilot-context';
 import {
   useVacpEntity,
@@ -154,11 +155,9 @@ export default function DoctorQueuePage() {
   // Jitsi & Web Audio Recording Refs
   const jitsiDocContainerRef = useRef(null);
   const jitsiDocApiRef = useRef(null);
-  const localAudioTrackRef = useRef(null);
-  const remoteAudioTracksRef = useRef([]);
-  const mediaRecorderRef = useRef(null);
+  const micRef = useRef(null);
   const recordingRef = useRef(false);
-  const audioChunksRef = useRef([]);
+  const callMeetingRef = useRef('');
   const hasEndedRef = useRef(false);
   const patientDraftsRef = useRef({});
 
@@ -171,6 +170,8 @@ export default function DoctorQueuePage() {
 
   const [isScribing, setIsScribing] = useState(false);
   const [scribeError, setScribeError] = useState(null);
+  const [scribeWaiting, setScribeWaiting] = useState(false);
+  const [partialNote, setPartialNote] = useState(null);
   const [isIssuingRx, setIsIssuingRx] = useState(false);
   const [rxError, setRxError] = useState(null);
   const [prescriptionIssued, setPrescriptionIssued] = useState(false);
@@ -444,9 +445,7 @@ export default function DoctorQueuePage() {
     if (hasEndedRef.current) return;
     hasEndedRef.current = true;
     setInCall(false);
-    if (recordingRef.current && mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
-    }
+    finishOwnRecording();
     if (jitsiDocApiRef.current) {
       try {
         jitsiDocApiRef.current.dispose();
@@ -508,21 +507,6 @@ export default function DoctorQueuePage() {
           jitsiDocApiRef.current = api;
 
           api.addEventListeners({
-            audioTrackAdded: (trackEvent) => {
-              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
-                localAudioTrackRef.current = trackEvent.track;
-              } else if (trackEvent.track) {
-                remoteAudioTracksRef.current.push(trackEvent.track);
-              }
-            },
-            audioTrackRemoved: (trackEvent) => {
-              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
-                localAudioTrackRef.current = null;
-              } else if (trackEvent.track) {
-                const idx = remoteAudioTracksRef.current.indexOf(trackEvent.track);
-                if (idx > -1) remoteAudioTracksRef.current.splice(idx, 1);
-              }
-            },
             videoConferenceLeft: async () => {
               disconnectCall();
             },
@@ -548,9 +532,7 @@ export default function DoctorQueuePage() {
     return () => {
       isDisposed = true;
       if (retryTimer) clearTimeout(retryTimer);
-      if (recordingRef.current && mediaRecorderRef.current) {
-        mediaRecorderRef.current.stop();
-      }
+      finishOwnRecording();
       if (jitsiDocContainerRef.current?.api) {
         try {
           jitsiDocContainerRef.current.api.dispose();
@@ -559,108 +541,78 @@ export default function DoctorQueuePage() {
     };
   }, [inCall, meetingId]);
 
+  // Records only the doctor's own microphone. The patient's page records theirs and the server merges both.
   const startDocRecording = async () => {
     if (recordingRef.current) return;
-    audioChunksRef.current = [];
-
     try {
-      let stream = null;
-      try {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (AudioContextClass) {
-          const audioContext = new AudioContextClass();
-          const destination = audioContext.createMediaStreamDestination();
-          let tracksConnected = 0;
-
-          if (localAudioTrackRef.current) {
-            const raw = typeof localAudioTrackRef.current.getTrack === 'function' ? localAudioTrackRef.current.getTrack() : localAudioTrackRef.current;
-            if (raw) {
-              const src = audioContext.createMediaStreamSource(new MediaStream([raw]));
-              src.connect(destination);
-              tracksConnected++;
-            }
-          }
-
-          remoteAudioTracksRef.current.forEach((t) => {
-            try {
-              const raw = typeof t.getTrack === 'function' ? t.getTrack() : t;
-              if (raw) {
-                const src = audioContext.createMediaStreamSource(new MediaStream([raw]));
-                src.connect(destination);
-                tracksConnected++;
-              }
-            } catch (_e) {}
-          });
-
-          if (tracksConnected > 0) stream = destination.stream;
-        }
-      } catch (_e) {}
-
-      if (!stream) {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      }
-
-      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
-      const mimeType = typeof MediaRecorder !== 'undefined'
-        ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ''
-        : '';
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
-      };
-
-      recorder.onstop = async () => {
-        setRecording(false);
-        recordingRef.current = false;
-        const blob = audioChunksRef.current.length > 0
-          ? new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' })
-          : null;
-        if (blob && blob.size > 0) {
-          await uploadAndScribeAudio(blob);
-        }
-        stream.getTracks().forEach((t) => t.stop());
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start(1000);
+      callMeetingRef.current = meetingId;
+      micRef.current = await startOwnMicRecording();
       recordingRef.current = true;
       setRecording(true);
-    } catch (_e) {
+    } catch (err) {
       setRecording(false);
       recordingRef.current = false;
+      setScribeError(`Could not start your microphone. ${err.message || ''}`.trim());
     }
   };
 
-  const uploadAndScribeAudio = async (audioBlob) => {
+  // Stops the recording once, then uploads it and builds the merged note.
+  const finishOwnRecording = async () => {
+    if (!micRef.current || !recordingRef.current) return;
+    recordingRef.current = false;
+    setRecording(false);
+    const mic = micRef.current;
+    micRef.current = null;
+    const recording = await mic.stop();
+    if (!recording) {
+      setScribeError('No audio was captured from your microphone, so no note was made.');
+      return;
+    }
+    await uploadAndScribeAudio(recording);
+  };
+
+  const uploadAndScribeAudio = async (recording) => {
     setIsScribing(true);
     setScribeError(null);
+    setPartialNote(null);
     try {
-      const formData = new FormData();
-      formData.append('audio', audioBlob, `doctor_call_${meetingId || 'live'}.webm`);
-      formData.append('meetingUuid', meetingId || `meet-${Date.now()}`);
-      formData.append('patientPhone', activePatient.phone);
-      formData.append('doctorEmail', doctorEmail);
-      formData.append('patientAllergies', activePatient.allergies || '');
-      if (transcript) formData.append('transcript', transcript);
-
       const doFetch = authFetch || fetch;
-      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
-        method: 'POST',
-        body: formData,
+      const room = callMeetingRef.current || meetingId;
+      if (!room) throw new Error('This call has no room id, so the recordings cannot be matched.');
+
+      await uploadOwnTrack({
+        doFetch,
+        meetingUuid: room,
+        role: 'doctor',
+        recording,
+        patientPhone: activePatient.phone,
+        doctorEmail,
       });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Audio scribing failed (HTTP ${res.status})`);
-      }
-      const data = await res.json();
+
+      setScribeWaiting(true);
+      const data = await finalizeTracks({
+        doFetch,
+        meetingUuid: room,
+        patientPhone: activePatient.phone,
+        doctorEmail,
+        patientAllergies: activePatient.allergies || '',
+        onWaiting: () => setScribeWaiting(true),
+      });
+      if (!data.success) throw new Error(data.error || 'The note could not be made.');
       if (data.clinicalData) setClinicalData(data.clinicalData);
       if (data.triage) setTriage(data.triage);
       if (data.transcript) setTranscript(data.transcript);
       if (data.consultationId) setConsultationId(data.consultationId);
       if (data.allergyAnalysis) setAllergyAnalysis(data.allergyAnalysis);
+      if (data.partial) {
+        setPartialNote(
+          data.warning || `This note was made from one side only. The ${data.missingTracks?.[0] || 'other'}'s audio is missing.`
+        );
+      }
     } catch (err) {
       setScribeError(err.message || 'Failed to transcribe and extract clinical note from call audio.');
     } finally {
+      setScribeWaiting(false);
       setIsScribing(false);
     }
   };
@@ -1528,6 +1480,18 @@ export default function DoctorQueuePage() {
                     >
                       <XCircle className="w-4 h-4" />
                     </button>
+                  </div>
+                )}
+                {scribeWaiting && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>Waiting for the patient's audio. This can take up to 30 seconds.</span>
+                  </div>
+                )}
+                {partialNote && !scribeError && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>{partialNote}</span>
                   </div>
                 )}
                 {/* Dialogue Transcript Stream */}

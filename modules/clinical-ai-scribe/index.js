@@ -5,6 +5,8 @@
 
 const { transcribeConsultationAudio, fetchWithTimeout } = require('./speechToText');
 const { extractClinicalEntities, normalizeClinicalData, heuristicClinicalExtraction } = require('./entityExtractor');
+const { mergeTracks } = require('./mergeTracks');
+const { TranscriptionUnavailableError } = require('./speechToText');
 const { classifyConsultationSeverity, heuristicTriage, SEVERITY_LEVELS } = require('./severityTriage');
 
 /**
@@ -69,6 +71,8 @@ async function processConsultationAudio({
 module.exports = {
   processConsultationAudio,
   transcribeConsultationAudio,
+  mergeTracks,
+  TranscriptionUnavailableError,
   extractClinicalEntities,
   normalizeClinicalData,
   heuristicClinicalExtraction,

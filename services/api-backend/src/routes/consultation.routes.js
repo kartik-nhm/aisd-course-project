@@ -11,6 +11,7 @@ const { v4: uuidv4 } = require('uuid');
 const Patient = require('../models/Patient');
 const DoctorProfile = require('../models/DoctorProfile');
 const ConsultationSummary = require('../models/ConsultationSummary');
+const ConsultationTrack = require('../models/ConsultationTrack');
 const PatientDocument = require('../models/PatientDocument');
 const AuditLog = require('../models/AuditLog');
 const {
@@ -32,6 +33,8 @@ const {
   processConsultationAudio,
   extractClinicalEntities,
   classifyConsultationSeverity,
+  transcribeConsultationAudio,
+  mergeTracks,
 } = require('../../../../modules/clinical-ai-scribe');
 const prescriptionModule = require('../../../../modules/prescription-generator');
 const {
@@ -251,6 +254,77 @@ router.post('/scribe/simulate', requireAuth(['doctor', 'patient', 'admin']), asy
   }
 });
 
+/** Runs extraction and triage on a finished transcript. */
+async function buildScribeFromTranscript(transcript, transcriptionProvider) {
+  const aiOptions = {
+    transcript,
+    apiKey: env.GOOGLE_API_KEY,
+    model: env.GEMINI_MODEL,
+    tokenlabApiKey: env.TOKENLAB_API_KEY,
+    tokenlabApiBase: env.TOKENLAB_API_BASE,
+    tokenlabModel: env.TOKENLAB_MODEL,
+  };
+  const [clinicalData, triage] = await Promise.all([
+    extractClinicalEntities(aiOptions),
+    classifyConsultationSeverity(aiOptions),
+  ]);
+  return {
+    transcript,
+    confidence: null,
+    transcriptionProvider,
+    clinicalData,
+    triage,
+    processedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Shared by /process-audio and /finalize-tracks: prescription safety check, allergy check,
+ * and saving the note as an unsigned draft. Returns the JSON body for the response.
+ */
+async function saveScribeAsDraft(req, { meetingUuid, patientPh, docEmail, scribeResult }) {
+  let excludedDrugs = [];
+  if (Array.isArray(scribeResult.clinicalData?.prescription)) {
+    const sanitizedResult = runPrescriptionSafetySanitizer(scribeResult.clinicalData.prescription);
+    scribeResult.clinicalData.prescription = sanitizedResult.prescription;
+    excludedDrugs = sanitizedResult.excludedDrugs;
+  }
+
+  let allergyAnalysis = { hasConflict: false, conflicts: [] };
+  const patientRecord = await Patient.findOne({ phone: patientPh }).lean();
+  const patientAllergies = req.body?.patientAllergies || req.query?.patientAllergies || patientRecord?.allergies || '';
+  if (patientAllergies && scribeResult.clinicalData?.prescription?.length > 0) {
+    allergyAnalysis = checkDrugAllergyConflict(patientAllergies, scribeResult.clinicalData.prescription);
+  }
+
+  const docMeta = await resolveDoctorMetadata(docEmail, req.auth?.name);
+  const consultationDoc = await ConsultationSummary.create({
+    meetingUuid: meetingUuid || `meet-${Date.now()}`,
+    context: scribeResult.transcript,
+    patient_phonenumber: patientPh,
+    doctor_email_id: docEmail,
+    pincode: String(req.body?.pincode || patientRecord?.pincode || '').trim(),
+    doctorName: docMeta.doctorName,
+    doctorRegNumber: docMeta.doctorRegNumber,
+    clinicName: docMeta.clinicName,
+    allergyCheckStatus: allergyAnalysis.hasConflict ? 'CONFLICT' : 'SAFE',
+    summary_data: scribeResult.clinicalData,
+    triage: scribeResult.triage,
+    datetime: new Date(),
+  });
+
+  return {
+    success: true,
+    consultationId: consultationDoc._id,
+    triage: scribeResult.triage,
+    clinicalData: scribeResult.clinicalData,
+    transcript: scribeResult.transcript,
+    transcriptionProvider: scribeResult.transcriptionProvider || null,
+    allergyAnalysis,
+    excludedDrugs,
+  };
+}
+
 /**
  * Process consultation audio stream or transcript via Module 2.
  */
@@ -299,74 +373,151 @@ router.post('/process-audio', requireAuth(['doctor', 'patient', 'admin']), uploa
           error: `Transcription unavailable. ${transcriptionError ? transcriptionError.message : 'No speech-to-text service is configured.'}`,
         });
       }
-      const effectiveTranscript = providedTranscript;
-
-      const aiOptions = {
-        transcript: effectiveTranscript,
-        apiKey: env.GOOGLE_API_KEY,
-        model: env.GEMINI_MODEL,
-        tokenlabApiKey: env.TOKENLAB_API_KEY,
-        tokenlabApiBase: env.TOKENLAB_API_BASE,
-        tokenlabModel: env.TOKENLAB_MODEL,
-      };
-
-      const [clinicalData, triage] = await Promise.all([
-        extractClinicalEntities(aiOptions),
-        classifyConsultationSeverity(aiOptions),
-      ]);
-
-      scribeResult = {
-        transcript: effectiveTranscript,
-        confidence: null,
-        transcriptionProvider: 'provided-transcript',
-        clinicalData,
-        triage,
-        processedAt: new Date().toISOString(),
-      };
+      scribeResult = await buildScribeFromTranscript(providedTranscript, 'provided-transcript');
     }
 
-    let excludedDrugs = [];
-    if (Array.isArray(scribeResult.clinicalData?.prescription)) {
-      const sanitizedResult = runPrescriptionSafetySanitizer(scribeResult.clinicalData.prescription);
-      scribeResult.clinicalData.prescription = sanitizedResult.prescription;
-      excludedDrugs = sanitizedResult.excludedDrugs;
+    return res.json(await saveScribeAsDraft(req, { meetingUuid, patientPh, docEmail, scribeResult }));
+  } catch (error) {
+    console.error('[ConsultationRoute] process-audio failed:', error);
+    return res.status(error.status || 500).json({ error: error.message });
+  }
+});
+
+/**
+ * One participant uploads only their own microphone recording. The doctor's
+ * /finalize-tracks call later merges both sides into one conversation.
+ */
+router.post('/process-audio-track', requireAuth(['doctor', 'patient', 'admin']), uploadAudio.single('audio'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const meetingUuid = String(body.meetingUuid || req.query.meetingUuid || '').trim();
+    const speakerRole = String(body.speakerRole || req.query.speakerRole || '').toLowerCase().trim();
+    const startedAt = Number(body.recordingStartedAt || req.query.recordingStartedAt);
+    if (!meetingUuid) return res.status(400).json({ error: 'meetingUuid is required' });
+    if (!['doctor', 'patient'].includes(speakerRole)) {
+      return res.status(400).json({ error: "speakerRole must be 'doctor' or 'patient'" });
+    }
+    if (!Number.isFinite(startedAt) || startedAt <= 0) {
+      return res.status(400).json({ error: 'recordingStartedAt (epoch milliseconds) is required' });
+    }
+    if (!req.file?.buffer?.length) return res.status(400).json({ error: 'Send an audio recording.' });
+
+    const authRole = req.auth?.role;
+    let patientPhone = String(body.patientPhone || req.query.patientPhone || '').trim();
+    let doctorEmail = String(body.doctorEmail || req.query.doctorEmail || '').toLowerCase().trim();
+    if (authRole === 'patient') {
+      if (speakerRole !== 'patient') return res.status(403).json({ error: 'A patient can only upload the patient track.' });
+      const ownPhone = String(req.auth?.phone || '').trim();
+      if (patientPhone && ownPhone && patientPhone !== ownPhone) {
+        return res.status(403).json({ error: 'You can only upload a track for your own phone number.' });
+      }
+      patientPhone = ownPhone || patientPhone;
+    } else if (authRole === 'doctor') {
+      if (speakerRole !== 'doctor') return res.status(403).json({ error: 'A doctor can only upload the doctor track.' });
+      doctorEmail = String(req.auth?.email || doctorEmail).toLowerCase().trim();
     }
 
-    let allergyAnalysis = { hasConflict: false, conflicts: [] };
-    const patientRecord = await Patient.findOne({ phone: patientPh }).lean();
-    const patientAllergies = req.body?.patientAllergies || req.query?.patientAllergies || patientRecord?.allergies || '';
-    if (patientAllergies && scribeResult.clinicalData?.prescription?.length > 0) {
-      allergyAnalysis = checkDrugAllergyConflict(patientAllergies, scribeResult.clinicalData.prescription);
+    let result;
+    try {
+      result = await transcribeConsultationAudio(req.file.buffer, env.ASSEMBLYAI_API_KEY, env.ASSEMBLYAI_BASE_URL, '', {
+        sarvamApiKey: env.SARVAM_API_KEY,
+        mimeType: req.file.mimetype,
+        numSpeakers: 1,
+        withTimestamps: true,
+      });
+    } catch (err) {
+      if (err.name === 'TranscriptionUnavailableError') {
+        return res.status(503).json({ success: false, code: 'TRANSCRIPTION_UNAVAILABLE', error: `Transcription unavailable. ${err.message}` });
+      }
+      throw err;
     }
 
-    const docMeta = await resolveDoctorMetadata(docEmail, req.auth?.name);
-    const consultationDoc = await ConsultationSummary.create({
-      meetingUuid: meetingUuid || `meet-${Date.now()}`,
-      context: scribeResult.transcript,
-      patient_phonenumber: patientPh,
-      doctor_email_id: docEmail,
-      pincode: String(req.body?.pincode || patientRecord?.pincode || '').trim(),
-      doctorName: docMeta.doctorName,
-      doctorRegNumber: docMeta.doctorRegNumber,
-      clinicName: docMeta.clinicName,
-      allergyCheckStatus: allergyAnalysis.hasConflict ? 'CONFLICT' : 'SAFE',
-      summary_data: scribeResult.clinicalData,
-      triage: scribeResult.triage,
-      datetime: new Date(),
-    });
+    let segments = Array.isArray(result.segments) ? result.segments : [];
+    if (segments.length === 0 && result.provider === 'assemblyai' && Array.isArray(result.utterances)) {
+      // AssemblyAI reports milliseconds.
+      segments = result.utterances
+        .filter((u) => String(u.text || '').trim() && Number.isFinite(Number(u.start)))
+        .map((u) => ({ text: String(u.text).trim(), start: Number(u.start) / 1000, end: Number(u.end) / 1000 }));
+    }
+
+    const fields = {
+      recordingStartedAt: startedAt,
+      text: result.text,
+      segments,
+      provider: result.provider || '',
+      languageCode: result.languageCode || null,
+      patientPhone,
+      doctorEmail,
+    };
+    const existing = await ConsultationTrack.findOne({ meetingUuid, speakerRole });
+    if (existing) await ConsultationTrack.updateOne({ meetingUuid, speakerRole }, { $set: fields });
+    else await ConsultationTrack.create({ meetingUuid, speakerRole, ...fields });
 
     return res.json({
       success: true,
-      consultationId: consultationDoc._id,
-      triage: scribeResult.triage,
-      clinicalData: scribeResult.clinicalData,
-      transcript: scribeResult.transcript,
-      transcriptionProvider: scribeResult.transcriptionProvider || null,
-      allergyAnalysis,
-      excludedDrugs,
+      meetingUuid,
+      speakerRole,
+      hasTimestamps: segments.length > 0,
+      segmentCount: segments.length,
+      transcriptionProvider: result.provider || null,
     });
   } catch (error) {
-    console.error('[ConsultationRoute] process-audio failed:', error);
+    console.error('[ConsultationRoute] process-audio-track failed:', error);
+    return res.status(error.status || 500).json({ error: error.message });
+  }
+});
+
+/**
+ * Doctor (or admin) merges the available tracks into one conversation, then runs the
+ * same extraction, triage, safety, allergy and draft-saving steps as /process-audio.
+ */
+router.post('/finalize-tracks', requireAuth(['doctor', 'admin']), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const meetingUuid = String(body.meetingUuid || '').trim();
+    if (!meetingUuid) return res.status(400).json({ error: 'meetingUuid is required' });
+
+    const tracks = (await ConsultationTrack.find({ meetingUuid }).lean()) || [];
+    const merged = mergeTracks(tracks);
+    if (!merged.transcript) {
+      return res.status(404).json({ success: false, error: 'No recordings have arrived for this consultation yet.' });
+    }
+
+    // While the other side is still uploading, the client can ask us to wait without saving anything.
+    if (body.requireBoth && merged.partial) {
+      return res.status(202).json({
+        success: false,
+        pending: true,
+        partial: true,
+        tracksPresent: merged.present,
+        missingTracks: merged.missing,
+      });
+    }
+
+    const patientPh = String(
+      body.patientPhone || tracks.find((t) => t.patientPhone)?.patientPhone || ''
+    ).trim();
+    const docEmail = String(
+      body.doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || tracks.find((t) => t.doctorEmail)?.doctorEmail || ''
+    ).toLowerCase().trim();
+    if (!patientPh) return res.status(400).json({ error: 'patientPhone is required' });
+    if (!docEmail) return res.status(400).json({ error: 'doctorEmail is required' });
+
+    const providers = [...new Set(tracks.map((t) => t.provider).filter(Boolean))];
+    const scribeResult = await buildScribeFromTranscript(merged.transcript, providers.join('+') || null);
+    // Finalizing again (for example after the missing side arrived) replaces the earlier unsigned draft.
+    const priorDrafts = await ConsultationSummary.find({ meetingUuid, doctor_email_id: docEmail, isSigned: false }).lean();
+    const payload = await saveScribeAsDraft(req, { meetingUuid, patientPh, docEmail, scribeResult });
+    for (const d of priorDrafts || []) await ConsultationSummary.deleteOne({ _id: d._id });
+    return res.json({
+      ...payload,
+      partial: merged.partial,
+      tracksPresent: merged.present,
+      missingTracks: merged.missing,
+      ...(merged.partial ? { warning: `Only the ${merged.present[0]}'s audio was received. The ${merged.missing[0]}'s side is missing.` } : {}),
+    });
+  } catch (error) {
+    console.error('[ConsultationRoute] finalize-tracks failed:', error);
     return res.status(error.status || 500).json({ error: error.message });
   }
 });

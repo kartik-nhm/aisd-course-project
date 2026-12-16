@@ -31,6 +31,7 @@ import {
   WEBSOCKET_URL,
 } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { startOwnMicRecording, uploadOwnTrack } from '@/lib/own-mic-recorder';
 import { useCopilot, toAgentSlug } from '@/lib/copilot-context';
 import { useVacpEntity, useVacpState, useVacpAction } from '@/lib/vacp/VacpProvider';
 import {
@@ -105,17 +106,15 @@ export default function PatientConsultationPage() {
   // Jitsi, STOMP & Web Audio Refs
   const jitsiContainerRef = useRef(null);
   const jitsiApiRef = useRef(null);
-  const localAudioTrackRef = useRef(null);
-  const remoteAudioTracksRef = useRef([]);
-  const mediaRecorderRef = useRef(null);
+  const micRef = useRef(null);
   const recordingRef = useRef(false);
-  const audioChunksRef = useRef([]);
   const hasEndedRef = useRef(false);
   const stompClientRef = useRef(null);
 
   // Scribe & Output States
   const [scribeProcessing, setScribeProcessing] = useState(false);
   const [scribeError, setScribeError] = useState('');
+  const [audioSentToDoctor, setAudioSentToDoctor] = useState(false);
   const [consultationResult, setConsultationResult] = useState(null);
   const [savedConsultationId, setSavedConsultationId] = useState(null);
   const [pdfGenerating, setPdfGenerating] = useState(false);
@@ -431,116 +430,26 @@ export default function PatientConsultationPage() {
     return () => clearInterval(timer);
   }, [callActive]);
 
-  // Audio Recording via Web Audio API + MediaRecorder (Health-Desk architecture)
+  // Records only this patient's own microphone. The doctor's side records theirs and the server merges both.
   const startRecording = async () => {
     if (recordingRef.current) return;
-    audioChunksRef.current = [];
-
     try {
-      let stream = null;
-
-      // 1. Primary: Mix local and remote audio tracks from Jitsi via AudioContext
-      try {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (AudioContextClass) {
-          const audioContext = new AudioContextClass();
-          const destination = audioContext.createMediaStreamDestination();
-          let tracksConnected = 0;
-
-          if (localAudioTrackRef.current) {
-            const rawTrack = typeof localAudioTrackRef.current.getTrack === 'function'
-              ? localAudioTrackRef.current.getTrack()
-              : localAudioTrackRef.current;
-            if (rawTrack) {
-              const localStream = new MediaStream([rawTrack]);
-              const localSource = audioContext.createMediaStreamSource(localStream);
-              const localGain = audioContext.createGain();
-              localGain.gain.value = 0.8;
-              localSource.connect(localGain);
-              localGain.connect(destination);
-              tracksConnected++;
-            }
-          }
-
-          remoteAudioTracksRef.current.forEach((track) => {
-            try {
-              const rawTrack = typeof track.getTrack === 'function' ? track.getTrack() : track;
-              if (rawTrack) {
-                const remoteStream = new MediaStream([rawTrack]);
-                const remoteSource = audioContext.createMediaStreamSource(remoteStream);
-                const remoteGain = audioContext.createGain();
-                remoteGain.gain.value = 1.0;
-                remoteSource.connect(remoteGain);
-                remoteGain.connect(destination);
-                tracksConnected++;
-              }
-            } catch (_err) {}
-          });
-
-          if (tracksConnected > 0) {
-            stream = destination.stream;
-          }
-        }
-      } catch (_mixErr) {
-        // Fallback to mic
-      }
-
-      // 2. Direct getUserMedia microphone fallback
-      if (!stream) {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            sampleRate: 48000,
-          },
-        });
-      }
-
-      if (!stream || !stream.getAudioTracks().length) {
-        console.warn('[Consultation] No audio stream available for recording');
-        return;
-      }
-
-      const preferredTypes = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg',
-      ];
-      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
-      const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType, audioBitsPerSecond: 128000 } : undefined);
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      mediaRecorder.onstop = async () => {
-        const recordedBlob = audioChunksRef.current.length > 0
-          ? new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' })
-          : null;
-        await sendAudioForScribing(recordedBlob);
-        stream.getTracks().forEach((track) => track.stop());
-      };
-
-      mediaRecorderRef.current = mediaRecorder;
-      mediaRecorder.start(1000);
+      micRef.current = await startOwnMicRecording();
       recordingRef.current = true;
     } catch (err) {
       console.warn('[Consultation] Recording initialization failed:', err.message);
       recordingRef.current = false;
+      setScribeError(`Could not start your microphone. ${err.message || ''}`.trim());
     }
   };
 
-  const stopRecording = () => {
-    if (mediaRecorderRef.current && recordingRef.current) {
-      recordingRef.current = false;
-      if (mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.stop();
-      }
-    }
+  // Resolves to this patient's recording, or null when nothing was captured.
+  const stopRecording = async () => {
+    if (!micRef.current || !recordingRef.current) return null;
+    recordingRef.current = false;
+    const mic = micRef.current;
+    micRef.current = null;
+    return mic.stop();
   };
 
   // Mount Live Jitsi Meet External API (Health-Desk Pattern)
@@ -602,21 +511,6 @@ export default function PatientConsultationPage() {
           jitsiApiRef.current = api;
 
           api.addEventListeners({
-            audioTrackAdded: (trackEvent) => {
-              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
-                localAudioTrackRef.current = trackEvent.track;
-              } else if (trackEvent.track) {
-                remoteAudioTracksRef.current.push(trackEvent.track);
-              }
-            },
-            audioTrackRemoved: (trackEvent) => {
-              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
-                localAudioTrackRef.current = null;
-              } else if (trackEvent.track) {
-                const idx = remoteAudioTracksRef.current.indexOf(trackEvent.track);
-                if (idx > -1) remoteAudioTracksRef.current.splice(idx, 1);
-              }
-            },
             videoConferenceLeft: async () => {
               endCallAndScribe();
             },
@@ -655,6 +549,8 @@ export default function PatientConsultationPage() {
 
   const startCall = async () => {
     hasEndedRef.current = false;
+    setAudioSentToDoctor(false);
+    setScribeError('');
     setIsCreatingRoom(true);
     setCallSignalStatus('ringing');
     setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'attending physician'} via STOMP...`);
@@ -715,41 +611,33 @@ export default function PatientConsultationPage() {
     setCallActive(false);
     setScribeProcessing(true);
 
-    if (recordingRef.current) {
-      stopRecording();
-    } else {
-      await sendAudioForScribing(null);
-    }
+    const recording = await stopRecording();
+    await sendAudioForScribing(recording);
   };
 
-  const sendAudioForScribing = async (audioBlob) => {
+  const sendAudioForScribing = async (recording) => {
     try {
       let data = null;
       let audioError = '';
       setScribeError('');
       const doFetch = authFetch || fetch;
 
-      if (audioBlob && audioBlob.size > 0) {
-        const formData = new FormData();
-        const ext = audioBlob.type.includes('wav') ? 'wav' : 'webm';
-        const file = new File([audioBlob], `consultation_${roomData?.roomId || 'live'}.${ext}`, { type: audioBlob.type });
-        formData.append('audio', file);
-        formData.append('meetingUuid', roomData?.roomId || `meet-${Date.now()}`);
-        formData.append('patientPhone', patientPhone);
-        formData.append('doctorEmail', selectedDoctor?.email);
-        formData.append('patientAllergies', allergies);
-        // Only text the user typed themselves is sent along; nothing is pre-written.
-        if (activeTranscript.trim()) formData.append('transcript', activeTranscript.trim());
-
-        const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
-          method: 'POST',
-          body: formData,
-        });
-        if (res.ok) {
-          data = await res.json();
-        } else {
-          const errBody = await res.json().catch(() => ({}));
-          audioError = errBody.error || `Upload failed (HTTP ${res.status})`;
+      if (recording) {
+        try {
+          if (!roomData?.roomId) throw new Error('This call has no room id, so the doctor cannot match your audio.');
+          await uploadOwnTrack({
+            doFetch,
+            meetingUuid: roomData.roomId,
+            role: 'patient',
+            recording,
+            patientPhone,
+            doctorEmail: selectedDoctor?.email,
+          });
+          setAudioSentToDoctor(true);
+          setConsultationResult(null);
+          return;
+        } catch (uploadErr) {
+          audioError = uploadErr.message || 'Your audio could not be sent.';
         }
       }
 
@@ -1461,10 +1349,17 @@ export default function PatientConsultationPage() {
             <div className="w-14 h-14 rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 mx-auto mb-4 animate-spin">
               <Sparkles className="w-7 h-7" />
             </div>
-            <h3 className="text-lg font-bold text-white">Transcribing & Normalizing Clinical Note</h3>
+            <h3 className="text-lg font-bold text-white">Sending your audio</h3>
             <p className="text-xs text-slate-400 mt-2 max-w-md mx-auto leading-relaxed">
-              Google Gemini is extracting structured clinical entities (symptoms, vitals, Rx), running 4-level triage, and verifying allergy contraindications.
+              Your voice goes to the doctor's notes. Please keep this page open for a moment.
             </p>
+          </div>
+        )}
+
+        {audioSentToDoctor && !scribeProcessing && !consultationResult && (
+          <div role="status" className="mt-8 max-w-xl mx-auto p-4 rounded-xl bg-slate-900 border border-emerald-500/40 text-emerald-200 text-sm leading-relaxed">
+            <div className="font-semibold text-white mb-1">Thank you</div>
+            Your audio was sent to the doctor's notes.
           </div>
         )}
 

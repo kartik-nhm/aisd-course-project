@@ -149,6 +149,8 @@ async function transcribeConsultationAudio(audioBuffer, apiKey, baseUrl, fallbac
         mimeType: options.mimeType,
         languageCode: options.languageCode,
         mode: options.mode,
+        numSpeakers: options.numSpeakers,
+        withTimestamps: options.withTimestamps,
       });
       return { ...result, confidence: null };
     } catch (err) {

@@ -9,6 +9,7 @@ function requireAllModels() {
   require('../models/Patient');
   require('../models/Pharmacy');
   require('../models/ConsultationSummary');
+  require('../models/ConsultationTrack');
   require('../models/ChatQueryLog');
   require('../models/PharmacyAlert');
   require('../models/Otp');

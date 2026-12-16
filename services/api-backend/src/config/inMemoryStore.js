@@ -1012,6 +1012,7 @@ const collections = {
   auditLogs: new InMemoryCollection('AuditLog', []),
   surveillanceBaselines: new InMemoryCollection('SurveillanceBaseline', []),
   inventoryMovements: new InMemoryCollection('InventoryMovement', []),
+  consultationTracks: new InMemoryCollection('ConsultationTrack', []),
 };
 
 function getCollectionForModel(modelName) {
@@ -1028,6 +1029,7 @@ function getCollectionForModel(modelName) {
     case 'AuditLog': return collections.auditLogs;
     case 'SurveillanceBaseline': return collections.surveillanceBaselines;
     case 'InventoryMovement': return collections.inventoryMovements;
+    case 'ConsultationTrack': return collections.consultationTracks;
     default: {
       if (!collections[modelName]) {
         collections[modelName] = new InMemoryCollection(modelName, []);
