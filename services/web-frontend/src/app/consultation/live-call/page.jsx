@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { JITSI_DOMAIN, BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { startOwnMicRecording, uploadOwnTrack, finalizeTracks } from '@/lib/own-mic-recorder';
 
 function VideoCallContent() {
   const router = useRouter();
@@ -28,14 +29,11 @@ function VideoCallContent() {
 
   const jitsiContainer = useRef(null);
   const jitsiApiRef = useRef(null);
-  const remoteAudioTracksRef = useRef([]);
-  const localAudioTrackRef = useRef(null);
-  const mediaRecorderRef = useRef(null);
+  const micRef = useRef(null);
   const recordingRef = useRef(false);
-  const audioChunksRef = useRef([]);
   const uploadInProgressRef = useRef(false);
   const pendingUploadRef = useRef(null);
-  const lastAudioBlobRef = useRef(null);
+  const lastRecordingRef = useRef(null);
   const hasEndedRef = useRef(false);
 
   // Session & Query parameters
@@ -49,10 +47,11 @@ function VideoCallContent() {
   // Call & Recording states
   const [recording, setRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [transcriptionStatus, setTranscriptionStatus] = useState(''); // '' | 'transcripting' | 'successful'
+  const [transcriptionStatus, setTranscriptionStatus] = useState(''); // '' | 'waiting' | 'transcripting' | 'successful'
   const [scribeResult, setScribeResult] = useState(null);
   const [showSummaryModal, setShowSummaryModal] = useState(false);
   const [uploadError, setUploadError] = useState(null);
+  const [sentToDoctor, setSentToDoctor] = useState(false);
 
   useEffect(() => {
     const urlMeetingId = searchParams.get('meetingId') || searchParams.get('roomId') || `TeleHealth-${Date.now().toString(36)}`;
@@ -86,56 +85,56 @@ function VideoCallContent() {
     };
   }, []);
 
-  // Upload recorded audio to backend for clinical AI scribing
-  const uploadAudioToBackend = async (audioBlob) => {
-    lastAudioBlobRef.current = audioBlob;
+  const isDoctor = userRole === 'doctor';
+
+  // Upload this participant's own recording. The doctor's side then builds the merged note.
+  const processOwnTrack = async (recording) => {
+    lastRecordingRef.current = recording;
     uploadInProgressRef.current = true;
     setIsProcessing(true);
     setUploadError(null);
     setTranscriptionStatus('transcripting');
 
     try {
-      const formData = new FormData();
-      const isWav = audioBlob.type.includes('wav');
-      const fileExtension = isWav ? 'wav' : 'webm';
-      const fileName = `conversation_${meetingId}_${Date.now()}.${fileExtension}`;
-
-      const audioFile = new File([audioBlob], fileName, { type: audioBlob.type });
-      formData.append('audio', audioFile);
-      formData.append('meetingUuid', meetingId);
-      formData.append('patientPhone', phoneNumber);
-      formData.append('doctorEmail', doctorEmail);
-      formData.append('patientAllergies', patientAllergies);
-
-      const uploadUrl = `${BACKEND_BASE_URL}/api/consultation/process-audio`;
       const doFetch = authFetch || fetch;
       const activeToken =
         token || (typeof window !== 'undefined' ? window.localStorage.getItem('token') : null);
-      const headers = !authFetch && activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
-      const uploadPromise = doFetch(uploadUrl, {
-        method: 'POST',
-        ...(headers ? { headers } : {}),
-        body: formData,
+      const authHeaders = !authFetch && activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
+      const role = isDoctor ? 'doctor' : 'patient';
+
+      const uploadPromise = uploadOwnTrack({
+        doFetch,
+        authHeaders,
+        meetingUuid: meetingId,
+        role,
+        recording,
+        patientPhone: phoneNumber,
+        doctorEmail,
       });
-
       pendingUploadRef.current = uploadPromise;
-      const response = await uploadPromise;
+      await uploadPromise;
 
-      if (!response.ok) {
-        const errBody = await response.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const result = await response.json();
-      if (result.success) {
-        setScribeResult(result);
-        setShowSummaryModal(true);
-        setTranscriptionStatus('successful');
-        setTimeout(() => setTranscriptionStatus(''), 4000);
+      if (!isDoctor) {
+        setSentToDoctor(true);
+        setTranscriptionStatus('');
         return true;
-      } else {
-        throw new Error(result.error || 'Upload processing failed');
       }
+
+      const result = await finalizeTracks({
+        doFetch,
+        authHeaders,
+        meetingUuid: meetingId,
+        patientPhone: phoneNumber,
+        doctorEmail,
+        patientAllergies,
+        onWaiting: () => setTranscriptionStatus('waiting'),
+      });
+      if (!result.success) throw new Error(result.error || 'Upload processing failed');
+      setScribeResult(result);
+      setShowSummaryModal(true);
+      setTranscriptionStatus('successful');
+      setTimeout(() => setTranscriptionStatus(''), 4000);
+      return true;
     } catch (error) {
       console.error('[VideoCall] Audio upload error:', error);
       setUploadError(error.message || 'Audio upload failed. Please retry.');
@@ -148,67 +147,23 @@ function VideoCallContent() {
     }
   };
 
-  // Fallback clinical scribe extraction when no microphone audio chunks were captured
-  const runFallbackScribe = async () => {
-    lastAudioBlobRef.current = null;
-    setIsProcessing(true);
-    setUploadError(null);
-    setTranscriptionStatus('transcripting');
-
-    try {
-      const doFetch = authFetch || fetch;
-      const activeToken =
-        token || (typeof window !== 'undefined' ? window.localStorage.getItem('token') : null);
-      const headers = { 'Content-Type': 'application/json' };
-      if (!authFetch && activeToken) {
-        headers.Authorization = `Bearer ${activeToken}`;
-      }
-      const response = await doFetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          meetingUuid: meetingId,
-          patientPhone: phoneNumber,
-          doctorEmail,
-          patientAllergies,
-        }),
-      });
-
-      if (!response.ok) {
-        const errBody = await response.json().catch(() => ({}));
-        throw new Error(errBody.error || `HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const result = await response.json();
-      if (result.success) {
-        setScribeResult(result);
-        setShowSummaryModal(true);
-        setTranscriptionStatus('successful');
-        setTimeout(() => setTranscriptionStatus(''), 4000);
-        return true;
-      }
-      throw new Error(result.error || 'Clinical scribe fallback failed');
-    } catch (error) {
-      console.error('[VideoCall] Fallback scribe error:', error);
-      setUploadError(error.message || 'Clinical scribe failed. Please retry.');
-      setTranscriptionStatus('');
-      return false;
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
   const stopRecording = async () => {
-    if (!mediaRecorderRef.current || !recordingRef.current) {
+    if (!micRef.current || !recordingRef.current) {
       return;
     }
 
     recordingRef.current = false;
     setRecording(false);
 
-    if (mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
+    const mic = micRef.current;
+    micRef.current = null;
+    const recording = await mic.stop();
+    if (!recording) {
+      lastRecordingRef.current = null;
+      setUploadError('No audio was captured from your microphone, so no note was made.');
+      return;
     }
+    await processOwnTrack(recording);
   };
 
   const startRecording = async () => {
@@ -216,118 +171,17 @@ function VideoCallContent() {
       return;
     }
 
-    audioChunksRef.current = [];
-
     try {
-      let stream = null;
-
-      // Primary: Web Audio API mixing of local and remote Jitsi tracks
-      try {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (AudioContextClass) {
-          const audioContext = new AudioContextClass();
-          const destination = audioContext.createMediaStreamDestination();
-          let tracksConnected = 0;
-
-          if (localAudioTrackRef.current) {
-            const rawTrack = typeof localAudioTrackRef.current.getTrack === 'function'
-              ? localAudioTrackRef.current.getTrack()
-              : localAudioTrackRef.current;
-            if (rawTrack) {
-              const localStream = new MediaStream([rawTrack]);
-              const localSource = audioContext.createMediaStreamSource(localStream);
-              const localGain = audioContext.createGain();
-              localGain.gain.value = 0.8;
-              localSource.connect(localGain);
-              localGain.connect(destination);
-              tracksConnected++;
-            }
-          }
-
-          remoteAudioTracksRef.current.forEach((track) => {
-            try {
-              const rawTrack = typeof track.getTrack === 'function' ? track.getTrack() : track;
-              if (rawTrack) {
-                const remoteStream = new MediaStream([rawTrack]);
-                const remoteSource = audioContext.createMediaStreamSource(remoteStream);
-                const remoteGain = audioContext.createGain();
-                remoteGain.gain.value = 1.0;
-                remoteSource.connect(remoteGain);
-                remoteGain.connect(destination);
-                tracksConnected++;
-              }
-            } catch (_err) {}
-          });
-
-          if (tracksConnected > 0) {
-            stream = destination.stream;
-          }
-        }
-      } catch (_mixErr) {
-        // Continue to fallback
-      }
-
-      // Fallback: Direct getUserMedia microphone stream
-      if (!stream) {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            sampleRate: 48000,
-          },
-        });
-      }
-
-      if (!stream || !stream.getAudioTracks().length) {
-        throw new Error('No audio capture stream available');
-      }
-
-      const preferredTypes = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
-        'audio/mp4',
-        'audio/ogg',
-      ];
-      const mimeType = preferredTypes.find((type) => MediaRecorder.isTypeSupported(type)) || '';
-
-      const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType, audioBitsPerSecond: 128000 } : undefined);
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      mediaRecorder.onstop = async () => {
-        try {
-          if (audioChunksRef.current.length === 0) {
-            // Avoid sending a dummy text blob to AssemblyAI when mic captured no audio
-            await runFallbackScribe();
-            return;
-          }
-
-          const audioBlob = new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' });
-          await uploadAudioToBackend(audioBlob);
-        } finally {
-          stream.getTracks().forEach((track) => track.stop());
-        }
-      };
-
-      mediaRecorder.onerror = (event) => {
-        setRecording(false);
-        recordingRef.current = false;
-        console.error('[MediaRecorder] Error:', event.error);
-      };
-
-      mediaRecorderRef.current = mediaRecorder;
-      mediaRecorder.start(1000);
+      setUploadError(null);
+      setSentToDoctor(false);
+      micRef.current = await startOwnMicRecording();
       setRecording(true);
       recordingRef.current = true;
     } catch (err) {
       console.warn('[VideoCall] Recording init error:', err.message);
       setRecording(false);
       recordingRef.current = false;
+      setUploadError(`Could not start your microphone. ${err.message || ''}`.trim());
     }
   };
 
@@ -392,21 +246,6 @@ function VideoCallContent() {
           jitsiApiRef.current = api;
 
           api.addEventListeners({
-            audioTrackAdded: (trackEvent) => {
-              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
-                localAudioTrackRef.current = trackEvent.track;
-              } else if (trackEvent.track) {
-                remoteAudioTracksRef.current.push(trackEvent.track);
-              }
-            },
-            audioTrackRemoved: (trackEvent) => {
-              if (trackEvent.track?.isLocal && trackEvent.track.isLocal()) {
-                localAudioTrackRef.current = null;
-              } else if (trackEvent.track) {
-                const idx = remoteAudioTracksRef.current.indexOf(trackEvent.track);
-                if (idx > -1) remoteAudioTracksRef.current.splice(idx, 1);
-              }
-            },
             videoConferenceLeft: async () => {
               if (hasEndedRef.current) return;
               hasEndedRef.current = true;
@@ -496,7 +335,7 @@ function VideoCallContent() {
           {recording && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium">
               <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-              <span>Dual-Track Web Audio Active</span>
+              <span>Recording your microphone</span>
             </div>
           )}
 
@@ -504,14 +343,28 @@ function VideoCallContent() {
           {isProcessing && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-medium">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Processing Audio...</span>
+              <span>Sending your audio...</span>
+            </div>
+          )}
+
+          {transcriptionStatus === 'waiting' && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Waiting for the patient's audio...</span>
             </div>
           )}
 
           {transcriptionStatus === 'transcripting' && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-medium">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Gemini Clinical Scribing...</span>
+              <span>Writing the note...</span>
+            </div>
+          )}
+
+          {sentToDoctor && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Your audio was sent to the doctor's notes.</span>
             </div>
           )}
 
@@ -576,22 +429,18 @@ function VideoCallContent() {
           <div className="flex items-center gap-2 text-xs">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
             <span>
-              <strong>Scribe Processing Error:</strong> {uploadError}
+              <strong>Note could not be made.</strong> {uploadError}
             </span>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={isProcessing}
-              onClick={() =>
-                lastAudioBlobRef.current
-                  ? uploadAudioToBackend(lastAudioBlobRef.current)
-                  : runFallbackScribe()
-              }
+              onClick={() => lastRecordingRef.current && processOwnTrack(lastRecordingRef.current)}
               className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Retry Scribe
+              Try again
             </button>
             <button
               type="button"
@@ -624,7 +473,7 @@ function VideoCallContent() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">Ambient Scribing & Prescription Summary</h3>
-                  <div className="text-xs text-slate-400">Extracted from live Jitsi audio session via Gemini 2.5 Flash</div>
+                  <div className="text-xs text-slate-400">Made from both microphones</div>
                 </div>
               </div>
               <button
@@ -635,6 +484,12 @@ function VideoCallContent() {
                 Close
               </button>
             </div>
+
+            {scribeResult.partial && (
+              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-200 text-xs">
+                {scribeResult.warning || `This note was made from one side only. The ${scribeResult.missingTracks?.[0] || 'other'}'s audio is missing.`}
+              </div>
+            )}
 
             {/* Severity Triage Chip */}
             {scribeResult.triage && (
