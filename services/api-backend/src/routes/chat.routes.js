@@ -13,7 +13,12 @@
 const crypto = require('crypto');
 const express = require('express');
 const ChatQueryLog = require('../models/ChatQueryLog');
-const { detectSurges, isCommunicable, normalizeCondition } = require('../../../../modules/pharmacy-alerts');
+const {
+  detectSurges,
+  isCommunicable,
+  normalizeCondition,
+  resolveSurveillanceCondition,
+} = require('../../../../modules/pharmacy-alerts');
 const {
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
@@ -403,7 +408,9 @@ router.post('/message', async (req, res) => {
     }
 
     const isNonClinicalIntake = condition === 'greeting' || condition === 'clarification_needed';
-    const normalizedCondition = isNonClinicalIntake ? condition : normalizeCondition(condition);
+    const normalizedCondition = isNonClinicalIntake
+      ? condition
+      : resolveSurveillanceCondition(condition, message);
     const isSurveillanceEligible =
       !isNonClinicalIntake && clinicalResult.surveillanceEligible !== false && isCommunicable(normalizedCondition);
     const surveillanceUserHash = computeDailySurveillanceHash(req, rawUserId);

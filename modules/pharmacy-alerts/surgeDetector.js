@@ -102,6 +102,39 @@ function normalizeCondition(condition) {
 }
 
 /**
+ * Specific diseases that should win over a generic symptom label (fever, flu, cough...).
+ * Only unambiguous terms are used, so loose words like "chills" or "platelet" never override.
+ */
+const SPECIFIC_DISEASE_TERMS = [
+  { condition: 'dengue', terms: ['dengue', 'dengu', 'breakbone'] },
+  { condition: 'malaria', terms: ['malaria', 'plasmodium'] },
+  { condition: 'typhoid', terms: ['typhoid', 'enteric fever', 'motijhara'] },
+  { condition: 'cholera', terms: ['cholera', 'haiza'] },
+  { condition: 'covid', terms: ['covid', 'coronavirus', 'sars-cov-2'] },
+];
+
+const GENERIC_SYMPTOM_CONDITIONS = new Set(['fever', 'flu', 'influenza', 'cough', 'stomach', 'gastroenteritis']);
+
+/**
+ * Picks the condition to count for outbreak surveillance.
+ * If the chatbot gave a generic label (e.g. "fever") but the patient's own message names a
+ * specific disease (e.g. "my dengue fever..."), the specific disease is counted so one outbreak
+ * is not split across two labels.
+ */
+function resolveSurveillanceCondition(label, rawText = '') {
+  const normalized = normalizeCondition(label);
+  if (!GENERIC_SYMPTOM_CONDITIONS.has(normalized)) return normalized;
+
+  const lower = String(rawText || '').toLowerCase();
+  for (const { condition, terms } of SPECIFIC_DISEASE_TERMS) {
+    if (terms.some((term) => new RegExp(`\\b${term}\\b`).test(lower))) {
+      return condition;
+    }
+  }
+  return normalized;
+}
+
+/**
  * Suggests required pharmacy stock based on the surge disease.
  */
 function getRecommendedMedicines(condition) {
@@ -270,6 +303,7 @@ module.exports = {
   detectStatisticalSurges,
   evaluateStatisticalSurveillance,
   normalizeCondition,
+  resolveSurveillanceCondition,
   getRecommendedMedicines,
   isCommunicable,
   COMMUNICABLE_CONDITIONS,

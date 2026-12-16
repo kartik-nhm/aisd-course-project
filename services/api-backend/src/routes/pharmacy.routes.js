@@ -23,6 +23,7 @@ const {
   detectSurges,
   processAndDispatchAlerts,
   normalizeCondition,
+  resolveSurveillanceCondition,
   InventoryManager,
   parseCanonicalMedicine,
   evaluateStatisticalSurveillance,
@@ -789,7 +790,7 @@ router.post('/log-query', requireAuth(['patient', 'pharmacist', 'admin', 'doctor
       return res.status(400).json({ error: 'queryText and pincode are required' });
     }
 
-    const detectedCondition = normalizeCondition(condition || queryText);
+    const detectedCondition = resolveSurveillanceCondition(condition || queryText, queryText);
     const surveillanceUserHash = computeSurveillanceUserHash(req, userId);
 
     const logEntry = await ChatQueryLog.create({
