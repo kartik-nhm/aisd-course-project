@@ -358,7 +358,7 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
   const uiToolMap = new Map((Array.isArray(uiTools) ? uiTools : []).map((t) => [t.name, t]));
   const vacpPincode = vacpState?.params?.pincodeFilter || vacpState?.params?.pincode || '';
   const pincode = extractPincode(q, vacpPincode || '560001');
-  const phone = extractPhone(q, auth?.phone || vacpState?.selections?.patientPhone || '9876543210');
+  const phone = extractPhone(q, auth?.phone || vacpState?.selections?.patientPhone || '');
 
   // 1. Clinical sign boundary (highest priority)
   if (isClinicalSignIntent(q)) {
@@ -510,10 +510,11 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
             description: 'Save unsigned consultation draft (isSigned: false enforced)',
             args: {
               patientPhone: phone,
-              doctorEmail: auth?.email || 'dr.priya@telehealth.org',
+              doctorEmail: auth?.role === 'doctor' ? auth.email : '',
               clinicalData: {
-                symptoms: ['Fever', 'Body ache'],
-                diagnosis: 'Acute viral syndrome (draft)',
+                // Only what the doctor said in the prompt; nothing is filled in on their behalf.
+                symptoms: [],
+                diagnosis: '',
                 prescription: rx,
               },
             },
@@ -608,7 +609,11 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     if (!auth) {
       return { unauthorized: true, reason: 'Authentication required to create a consultation room.' };
     }
-    const doctorEmail = /arjun/i.test(q) ? 'dr.arjun@telehealth.org' : 'dr.priya@telehealth.org';
+    const doctorEmail = ((q.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/) || [''])[0]).toLowerCase();
+    if (!doctorEmail) {
+      // No doctor named: show who is available and let the user pick one.
+      return { steps: [{ kind: 'mcp', name: 'list_available_doctors', args: {} }] };
+    }
     return {
       steps: [
         { kind: 'mcp', name: 'list_available_doctors', args: {} },

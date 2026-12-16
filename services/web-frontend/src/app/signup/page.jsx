@@ -182,7 +182,7 @@ export default function SignupPage() {
                     type="tel"
                     value={form.phone}
                     onChange={(e) => updateField('phone', e.target.value)}
-                    placeholder="9876543210"
+                    placeholder="10-digit mobile number"
                     required
                     className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                   />

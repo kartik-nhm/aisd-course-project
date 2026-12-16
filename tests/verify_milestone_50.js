@@ -193,8 +193,13 @@ async function runMilestoneVerification() {
   assert(docsRes.doctors.length >= 2, 'Doctors list accessible');
 
   // 3. Scribe simulate
-  const scribeSimRes = await (await api('/api/consultation/scribe/simulate', 'POST', {}, docLogin.token)).json();
-  assert.strictEqual(scribeSimRes.success, true, 'Scribe simulation endpoint functional');
+  // The server must not invent a conversation: an empty request is rejected.
+  const scribeEmptyRes = await api('/api/consultation/scribe/simulate', 'POST', {}, docLogin.token);
+  assert.strictEqual(scribeEmptyRes.status, 400, 'Scribe rejects a request with no transcript');
+  const scribeSimRes = await (await api('/api/consultation/scribe/simulate', 'POST', {
+    transcript: 'Doctor: What is the problem?\nPatient: I have had a fever for two days.\nDoctor: I will prescribe Paracetamol 650mg three times a day for 3 days.',
+  }, docLogin.token)).json();
+  assert.strictEqual(scribeSimRes.success, true, 'Scribe endpoint functional with a supplied transcript');
 
   // 4. Multilingual Chat message
   const chatRes = await (await api('/api/chat/message', 'POST', {

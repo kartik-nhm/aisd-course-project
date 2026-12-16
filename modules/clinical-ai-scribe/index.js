@@ -15,6 +15,8 @@ async function processConsultationAudio({
   audioBuffer,
   assemblyAiApiKey,
   assemblyAiBaseUrl,
+  sarvamApiKey,
+  audioMimeType,
   googleApiKey,
   geminiModel,
   tokenlabApiKey,
@@ -22,12 +24,13 @@ async function processConsultationAudio({
   tokenlabModel,
   transcript: inputTranscript,
 }) {
-  // Step 1: Speech-to-Text Transcription (AssemblyAI or Session Dialogue Fallback)
+  // Step 1: Speech-to-Text (Sarvam, then AssemblyAI, then a supplied transcript; never invented)
   const transcriptionResult = await transcribeConsultationAudio(
     audioBuffer,
     assemblyAiApiKey,
     assemblyAiBaseUrl,
-    inputTranscript
+    inputTranscript,
+    { sarvamApiKey, mimeType: audioMimeType }
   );
 
   const transcript = transcriptionResult.text;
@@ -54,7 +57,9 @@ async function processConsultationAudio({
 
   return {
     transcript,
-    confidence: transcriptionResult.confidence,
+    confidence: transcriptionResult.confidence ?? null,
+    transcriptionProvider: transcriptionResult.provider || null,
+    utterances: transcriptionResult.utterances || [],
     clinicalData: entities,
     triage,
     processedAt: new Date().toISOString(),

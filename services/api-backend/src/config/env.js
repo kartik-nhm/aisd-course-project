@@ -21,6 +21,7 @@ module.exports = {
     SURVEILLANCE_SALT_SECRET: process.env.SURVEILLANCE_SALT_SECRET || DEV_SURVEILLANCE_SALT_SECRET,
     CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
     ASSEMBLYAI_API_KEY: process.env.ASSEMBLYAI_API_KEY || '',
+    SARVAM_API_KEY: process.env.SARVAM_API_KEY || '',
     ASSEMBLYAI_BASE_URL: process.env.ASSEMBLYAI_BASE_URL || 'https://api.assemblyai.com/v2',
     GOOGLE_API_KEY: process.env.GOOGLE_API_KEY || '',
     GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-2.5-flash',

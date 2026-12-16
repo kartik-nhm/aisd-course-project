@@ -45,80 +45,40 @@ import {
   STANDARD_FREQUENCIES,
 } from '@/lib/rx-safety';
 
-const DEFAULT_KARTIK_TRANSCRIPT = `Doctor: Good morning Kartik, what seems to be the trouble today?
-Patient: Doctor, I have had high fever, dry cough, and intense body aches for the last 3 days.
-Doctor: Any shortness of breath, chest tightness, or wheezing?
-Patient: No chest tightness, but I feel very weak and throat is scratchy.
-Doctor: Let me check your vitals. Temperature is 101.2 F, Blood Pressure is 122/80 mmHg, SpO2 is 98%, and pulse is 82 bpm.
-Doctor: Your chest sounds clear. This indicates an acute viral upper respiratory tract infection.
-Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at night for 5 days, and Saline Nasal Spray BD. Drink plenty of warm fluids and take rest.`;
+const NO_PATIENT = {
+  id: null,
+  patientName: '',
+  phone: '',
+  age: '',
+  bloodType: '',
+  allergies: '',
+  complaint: '',
+  triage: '',
+  waitTime: '',
+};
 
 function buildInitialDraftForPatient(patient) {
-  if (!patient) {
-    return {
-      transcript: '',
-      clinicalData: {
-        symptoms: [],
-        diagnosis: [],
-        vitals: { bloodPressure: '120/80 mmHg', pulse: '78 bpm', temperature: '98.6°F', spo2: '98%' },
-        prescription: [],
-        lifestyle_advice: [],
-        tests_recommended: [],
-        follow_up_plan: [],
-      },
-      triage: { severity: 'Medium', rationale: 'Awaiting clinical assessment.', recommendedUrgencyHours: 24 },
-      consultationId: null,
-      prescriptionIssued: false,
-      meetingId: '',
-    };
-  }
-
-  if (patient.id === 'q-01') {
-    return {
-      transcript: DEFAULT_KARTIK_TRANSCRIPT,
-      clinicalData: {
-        symptoms: ['High fever (101.2°F)', 'Dry cough', 'Body aches', 'Scratchy throat', 'Fatigue'],
-        diagnosis: ['Acute Upper Respiratory Tract Infection (Viral)'],
-        vitals: { bloodPressure: '122/80 mmHg', pulse: '82 bpm', temperature: '101.2°F', spo2: '98%' },
-        prescription: [
-          { medicine: 'Paracetamol', dosage: '650mg', frequency: 'TDS (Three times daily)', duration: '3 days', instructions: 'After meals' },
-          { medicine: 'Cetirizine', dosage: '10mg', frequency: 'OD (Once daily)', duration: '5 days', instructions: 'At bedtime' },
-          { medicine: 'Saline Nasal Spray', dosage: '2 puffs', frequency: 'BD (Twice daily)', duration: '5 days', instructions: 'Both nostrils' },
-        ],
-        lifestyle_advice: ['Adequate hydration (3L/day)', 'Steam inhalation twice daily', 'Bed rest'],
-        tests_recommended: ['CBC & ESR if fever does not subside in 48 hours'],
-        follow_up_plan: ['Telehealth review in 3 days if symptoms persist'],
-      },
-      triage: {
-        severity: 'Medium',
-        rationale: 'Active symptomatic infection with stable hemodynamic markers; routine medical monitoring.',
-        recommendedUrgencyHours: 24,
-      },
-      consultationId: null,
-      prescriptionIssued: false,
-      meetingId: patient.meetingUuid || '',
-    };
-  }
-
+  // Nothing is pre-filled. The only patient-specific text is the complaint the patient gave
+  // when they joined the queue. Notes, vitals and prescriptions start empty.
   return {
-    transcript: `Doctor: Hello ${patient.patientName}, what brings you in today?\nPatient: ${patient.complaint || 'Requesting teleconsultation evaluation.'}`,
+    transcript: '',
     clinicalData: {
-      symptoms: patient.complaint ? [patient.complaint] : ['General consultation'],
-      diagnosis: ['Pending clinical examination'],
-      vitals: { bloodPressure: '120/80 mmHg', pulse: '78 bpm', temperature: '98.6°F', spo2: '99%' },
+      symptoms: patient?.complaint ? [patient.complaint] : [],
+      diagnosis: [],
+      vitals: { bloodPressure: '', pulse: '', temperature: '', spo2: '' },
       prescription: [],
-      lifestyle_advice: ['Maintain adequate hydration and rest'],
+      lifestyle_advice: [],
       tests_recommended: [],
-      follow_up_plan: ['Follow up if symptoms worsen'],
+      follow_up_plan: [],
     },
     triage: {
-      severity: patient.triage || 'Low',
-      rationale: `Initial queue triage (${patient.triage || 'Low'}) for ${patient.complaint || 'consultation'}.`,
-      recommendedUrgencyHours: patient.triage === 'High' ? 4 : patient.triage === 'Medium' ? 24 : 48,
+      severity: patient?.triage && patient.triage !== 'Unassessed' ? patient.triage : 'Low',
+      rationale: 'Awaiting clinical assessment.',
+      recommendedUrgencyHours: 24,
     },
     consultationId: null,
     prescriptionIssued: false,
-    meetingId: patient.meetingUuid || '',
+    meetingId: patient?.meetingUuid || '',
   };
 }
 
@@ -160,11 +120,11 @@ export default function DoctorQueuePage() {
   const { registerTool } = useCopilot();
 
   const [isOnline, setIsOnline] = useState(true);
-  const [doctorEmail, setDoctorEmail] = useState('dr.priya@telehealth.org');
-  const [doctorName, setDoctorName] = useState('Dr. Priya Sharma, MD');
-  const [doctorSpecialty] = useState('Cardiology & General Medicine');
-  const [doctorReg] = useState('MCI-54812');
-  const [clinicName] = useState('Apex Virtual Health Center');
+  const [doctorEmail, setDoctorEmail] = useState('');
+  const [doctorName, setDoctorName] = useState('');
+  const doctorSpecialty = user?.specialty || '';
+  const doctorReg = user?.regNumber || 'not on file';
+  const clinicName = user?.clinicName || '';
 
   useEffect(() => {
     if (user?.email && user?.role === 'doctor') {
@@ -174,32 +134,11 @@ export default function DoctorQueuePage() {
   }, [user]);
 
   // Waiting Patients Queue
-  const [queue, setQueue] = useState([
-    {
-      id: 'q-01',
-      patientName: 'Kartik Narayana',
-      phone: '9876543210',
-      age: '22',
-      bloodType: 'O+',
-      allergies: 'Penicillin, Cephalosporins',
-      complaint: 'High fever (101°F), dry cough, and fatigue for 3 days',
-      triage: 'Medium',
-      waitTime: '4 mins',
-    },
-    {
-      id: 'q-02',
-      patientName: 'Sunita Rao',
-      phone: '9876543211',
-      age: '45',
-      bloodType: 'B+',
-      allergies: 'Sulfa Antibiotics',
-      complaint: 'Mild headache and seasonal allergic rhinitis',
-      triage: 'Low',
-      waitTime: '12 mins',
-    },
-  ]);
+  const [queue, setQueue] = useState([]);
 
-  const [activePatient, setActivePatient] = useState(queue[0]);
+  const [selectedPatient, setActivePatient] = useState(null);
+  // A blank stand-in keeps the page working while no patient is selected; it shows nothing.
+  const activePatient = selectedPatient || NO_PATIENT;
   const [meetingId, setMeetingId] = useState('');
   const [isConnectingCall, setIsConnectingCall] = useState(false);
   const [inCall, setInCall] = useState(false);
@@ -224,7 +163,7 @@ export default function DoctorQueuePage() {
   const patientDraftsRef = useRef({});
 
   // AI Scribe & Rx State (initialized from active patient draft)
-  const initialDraft = buildInitialDraftForPatient(queue[0]);
+  const initialDraft = buildInitialDraftForPatient(null);
   const [transcript, setTranscript] = useState(initialDraft.transcript);
   const [clinicalData, setClinicalData] = useState(initialDraft.clinicalData);
   const [triage, setTriage] = useState(initialDraft.triage);
@@ -321,27 +260,28 @@ export default function DoctorQueuePage() {
 
   // Live STOMP Signaling for Incoming Patient Calls & Queue Updates
   useEffect(() => {
-    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null) || 'demo-doctor-token';
+    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null) || '';
     const handleIncomingCallPayload = (rawBody) => {
       try {
         const payload = JSON.parse(rawBody || '{}');
         const resolvedRoomId = payload.roomId || payload.meeting_uuid || payload.meetingUuid || payload.meetingId;
         if (!resolvedRoomId) return;
 
-        const phone = payload.patientPhone || payload.patient_phonenumber || '9876543210';
+        const phone = payload.patientPhone || payload.patient_phonenumber;
+        if (!phone) return;
         const callerName = payload.patientName || `Patient (${phone})`;
-        const callerAllergies = payload.allergies || payload.patientAllergies || 'None recorded';
+        const callerAllergies = payload.allergies || payload.patientAllergies || 'Not provided';
         const callerComplaint = payload.complaint || payload.scenario || 'Live incoming video consultation request';
 
         const callerEntry = {
           id: `live-${phone}-${resolvedRoomId}`,
           patientName: callerName,
           phone,
-          age: payload.age || 'Adult',
-          bloodType: payload.bloodType || 'N/A',
+          age: payload.age || 'Not provided',
+          bloodType: payload.bloodType || 'Not provided',
           allergies: callerAllergies,
           complaint: callerComplaint,
-          triage: payload.triage || 'Medium',
+          triage: payload.triage || 'Unassessed',
           waitTime: 'Live Call',
           meetingUuid: resolvedRoomId,
         };
@@ -1360,6 +1300,11 @@ export default function DoctorQueuePage() {
               </div>
 
               <div className="space-y-3">
+                {queue.length === 0 && (
+                  <p className="text-sm text-slate-400 leading-relaxed py-4">
+                    No patients are waiting. A patient appears here when they request a call.
+                  </p>
+                )}
                 {queue.map((item, qIdx) => {
                   const entitySlug = String(item.id || '').startsWith('live-')
                     ? `live-${qIdx}`
@@ -1401,13 +1346,19 @@ export default function DoctorQueuePage() {
               <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                 Patient EHR & Allergy Record
               </h4>
-              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-                <div>
-                  <strong className="block text-rose-200">Critical Patient Allergy Warning:</strong>
-                  <span>{activePatient.allergies}</span>
+              {activePatient.allergies && !/^(not provided|none|n\/a)$/i.test(String(activePatient.allergies).trim()) ? (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                  <div>
+                    <strong className="block text-rose-200">Recorded allergies:</strong>
+                    <span>{activePatient.allergies}</span>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  No allergy information has been recorded for this patient. Ask before prescribing.
+                </p>
+              )}
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">

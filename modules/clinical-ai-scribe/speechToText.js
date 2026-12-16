@@ -2,7 +2,7 @@
  * Module 2: Clinical AI Scribe & Extraction
  * File: speechToText.js
  * 
- * AssemblyAI REST API integration for conversational doctor-patient consultations.
+ * Speech-to-text for doctor-patient consultations: Sarvam AI (see sarvamStt.js) and AssemblyAI.
  */
 
 const DEFAULT_FETCH_TIMEOUT_MS = 15000;
@@ -117,34 +117,79 @@ async function pollTranscriptResult(
 }
 
 /**
- * End-to-end audio transcription pipeline.
- * Uses AssemblyAI when API key is provided, or gracefully falls back to the
- * session consultation transcript without requiring external paid speech keys.
+ * Raised when no provider could produce a transcript and none was supplied.
+ * Routes turn this into a clear error; a transcript is never invented.
  */
-async function transcribeConsultationAudio(audioBuffer, apiKey, baseUrl, fallbackTranscript = '') {
-  if (!apiKey) {
-    if (fallbackTranscript && String(fallbackTranscript).trim().length > 0) {
-      return {
-        text: String(fallbackTranscript).trim(),
-        confidence: 0.96,
-        wordsCount: String(fallbackTranscript).trim().split(/\s+/).length,
-        utterances: [],
-      };
+class TranscriptionUnavailableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'TranscriptionUnavailableError';
+    this.code = 'TRANSCRIPTION_UNAVAILABLE';
+  }
+}
+
+/**
+ * End-to-end audio transcription pipeline.
+ * Order: Sarvam AI, then AssemblyAI (each only if its key is set and audio was given),
+ * then a transcript the caller supplied. If none of these works, it throws
+ * TranscriptionUnavailableError rather than returning made-up text.
+ *
+ * options: { sarvamApiKey, mimeType, languageCode, mode }
+ */
+async function transcribeConsultationAudio(audioBuffer, apiKey, baseUrl, fallbackTranscript = '', options = {}) {
+  const provided = String(fallbackTranscript || '').trim();
+  const hasAudio = Boolean(audioBuffer && audioBuffer.length);
+  const failures = [];
+
+  if (hasAudio && options.sarvamApiKey) {
+    try {
+      const { transcribeWithSarvam } = require('./sarvamStt');
+      const result = await transcribeWithSarvam(audioBuffer, {
+        apiKey: options.sarvamApiKey,
+        mimeType: options.mimeType,
+        languageCode: options.languageCode,
+        mode: options.mode,
+      });
+      return { ...result, confidence: null };
+    } catch (err) {
+      failures.push(`Sarvam: ${String(err.message).split('\n')[0]}`);
+      console.warn('[Scribe] Sarvam transcription failed:', err.message);
     }
+  }
+
+  if (hasAudio && apiKey) {
+    try {
+      const uploadUrl = await uploadAudioBuffer(audioBuffer, apiKey, baseUrl);
+      const transcriptId = await requestTranscription(uploadUrl, apiKey, baseUrl);
+      const result = await pollTranscriptResult(transcriptId, apiKey, baseUrl);
+      return { ...result, provider: 'assemblyai' };
+    } catch (err) {
+      failures.push(`AssemblyAI: ${String(err.message).split('\n')[0]}`);
+      console.warn('[Scribe] AssemblyAI transcription failed:', err.message);
+    }
+  }
+
+  if (provided) {
     return {
-      text: 'Doctor: Good day, evaluating patient for clinical symptoms.\nPatient: I have had high fever, dry cough, and intense fatigue for 3 days.\nDoctor: Checking vitals: Temperature 101.4 F, Blood Pressure 122/80 mmHg, SpO2 98%, Pulse 82 bpm.\nDoctor: Prescribing Paracetamol 650mg TDS for 3 days and Cetirizine 10mg OD. Rest and hydrate.',
-      confidence: 0.92,
-      wordsCount: 45,
+      text: provided,
+      provider: 'provided-transcript',
+      confidence: null,
+      wordsCount: provided.split(/\s+/).length,
       utterances: [],
     };
   }
 
-  const uploadUrl = await uploadAudioBuffer(audioBuffer, apiKey, baseUrl);
-  const transcriptId = await requestTranscription(uploadUrl, apiKey, baseUrl);
-  return await pollTranscriptResult(transcriptId, apiKey, baseUrl);
+  throw new TranscriptionUnavailableError(
+    failures.length > 0
+      ? `Transcription failed. ${failures.join(' | ')}`
+      : hasAudio
+        ? 'Transcription is not set up. Add SARVAM_API_KEY or ASSEMBLYAI_API_KEY.'
+        : 'No audio or transcript was provided.'
+  );
 }
 
 module.exports = {
+  TranscriptionUnavailableError,
   transcribeConsultationAudio,
   uploadAudioBuffer,
   requestTranscription,

@@ -63,99 +63,34 @@ export default function PatientConsultationPage() {
   const { registerTool } = useCopilot();
 
   // Available Physicians
-  const [doctors, setDoctors] = useState([
-    {
-      email: 'dr.priya@telehealth.org',
-      name: 'Dr. Priya Sharma, MD',
-      specialty: 'Cardiology & General Medicine',
-      clinicName: 'Apex Virtual Health Center',
-      isAvailable: true,
-    },
-    {
-      email: 'dr.rajesh@telehealth.org',
-      name: 'Dr. Rajesh Verma, MBBS',
-      specialty: 'Internal Medicine & Telehealth',
-      clinicName: 'Smart Telehealth Clinic',
-      isAvailable: true,
-    },
-    {
-      email: 'dr.ananya@telehealth.org',
-      name: 'Dr. Ananya Iyer, MD',
-      specialty: 'Pediatrics & Family Care',
-      clinicName: 'Lotus Children Care',
-      isAvailable: false,
-    },
-  ]);
+  const [doctors, setDoctors] = useState([]);
 
-  const [selectedDoctor, setSelectedDoctor] = useState(doctors[0]);
+  const [selectedDoctor, setSelectedDoctor] = useState(null);
 
   // Patient Intake Info
-  const [patientName, setPatientName] = useState('Kartik Narayana');
-  const [patientPhone, setPatientPhone] = useState('9876543210');
-  const [patientAge, setPatientAge] = useState('22');
-  const [patientGender, setPatientGender] = useState('Male');
+  const [patientName, setPatientName] = useState('');
+  const [patientPhone, setPatientPhone] = useState('');
+  const [patientAge, setPatientAge] = useState('');
+  const [patientGender, setPatientGender] = useState('');
 
   // Allergy Profile
-  const [allergies, setAllergies] = useState('Penicillin');
+  const [allergies, setAllergies] = useState('');
   const [customAllergyInput, setCustomAllergyInput] = useState('');
 
   // Clinical Scenario Presets
+  // No scripted dialogues. The transcript comes from the real recording, or from notes the user types.
   const clinicalScenarios = [
     {
-      id: 'viral-flu',
-      title: 'Acute Viral Syndrome & Flu',
-      summary: 'Fever 101.4°F, sore throat, dry cough, body aches for 3 days',
-      prescriptionCandidate: 'Paracetamol 650mg TDS & Cetirizine 10mg OD',
-      dialogue: (name) => `Doctor: Good morning ${name}, what symptoms are you having today?
-Patient: Doctor, I have had high fever of 101.4 F, persistent dry cough, and intense body aches for the last 3 days.
-Doctor: Any shortness of breath, chest pain, or wheezing?
-Patient: No chest pain, but I feel extremely fatigued and my throat is scratchy.
-Doctor: Let me check your vitals. Temperature is 101.4 F, Blood Pressure is 122/80 mmHg, SpO2 is 98%, and pulse is 82 bpm.
-Doctor: Your chest sounds clear. Diagnosing Acute Upper Respiratory Tract Infection (Viral).
-Doctor: Prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at night for 5 days, and Saline Nasal Spray BD. Take warm fluids and bed rest.`,
-    },
-    {
-      id: 'bacterial-tonsil',
-      title: 'Bacterial Pharyngotonsillitis (Tests Allergy Safety)',
-      summary: 'Severe throat pain, tonsillar exudates, fever 102.5°F, tests Penicillin cross-reaction',
-      prescriptionCandidate: 'Amoxicillin 500mg TDS & Paracetamol 650mg TDS',
-      dialogue: (name) => `Doctor: Good day ${name}, tell me what is causing you discomfort?
-Patient: Doctor, I have severe pain when swallowing, swollen tonsils, and high fever of 102.5 F for 2 days.
-Doctor: Let me examine your oral cavity. I see marked tonsillar erythema with purulent exudate.
-Doctor: Vitals check: Blood Pressure 130/85 mmHg, Pulse 92 bpm, Temperature 102.5 F, SpO2 97%.
-Doctor: Diagnosing Acute Bacterial Pharyngotonsillitis.
-Doctor: Prescribing Amoxicillin 500mg TDS for 5 days, Paracetamol 650mg TDS for 3 days, and warm saline gargles.`,
-    },
-    {
-      id: 'dengue-surge',
-      title: 'Suspected Dengue Infection (High Triage Urgency)',
-      summary: 'High fever 103.5°F, retro-orbital eye pain, petechial rash, joint pain',
-      prescriptionCandidate: 'Paracetamol 650mg TDS & ORS Electral Sachets SOS',
-      dialogue: (name) => `Doctor: Hello ${name}, how long have you been unwell?
-Patient: Doctor, I developed sudden high fever of 103.5 F with intense throbbing pain behind my eyes and severe joint pain.
-Doctor: Any rash or spontaneous bleeding from gums or nose?
-Patient: A small red petechial rash just appeared on my forearms this morning.
-Doctor: Vitals: Temperature 103.5 F, Blood Pressure 108/72 mmHg, Pulse 102 bpm, SpO2 98%.
-Doctor: Diagnosing Suspected Dengue Viral Infection. Platelet count and NS1 antigen test required immediately.
-Doctor: Strictly avoid NSAIDs and Aspirin. Prescribing Paracetamol 650mg TDS and ORS Electral Sachets for oral hydration. Urgent blood CBC needed.`,
-    },
-    {
-      id: 'gastritis-gerd',
-      title: 'Acute Gastritis & Acid Reflux',
-      summary: 'Burning epigastric pain, acid regurgitation, nausea',
-      prescriptionCandidate: 'Pantoprazole 40mg OD & Domperidone 10mg BD',
-      dialogue: (name) => `Doctor: Good morning ${name}, what symptoms are you experiencing?
-Patient: Doctor, I have intense burning sensation in the upper stomach and chest, nausea, and sour belching since yesterday.
-Doctor: Any black stools or vomiting blood?
-Patient: No, just severe burning epigastric discomfort after eating.
-Doctor: Vitals: Blood Pressure 126/82 mmHg, Pulse 76 bpm, Temperature 98.6 F, SpO2 99%.
-Doctor: Diagnosing Acute Gastritis and Acid Reflux Disorder.
-Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid Gel 10ml TDS after meals. Avoid spicy food.`,
+      id: 'general',
+      title: 'General consultation',
+      summary: '',
+      prescriptionCandidate: '',
+      dialogue: () => '',
     },
   ];
 
   const [selectedScenario, setSelectedScenario] = useState(clinicalScenarios[0]);
-  const [activeTranscript, setActiveTranscript] = useState(clinicalScenarios[0].dialogue('Kartik Narayana'));
+  const [activeTranscript, setActiveTranscript] = useState('');
   const [isEditingTranscript, setIsEditingTranscript] = useState(false);
 
   // Room, Call & Jitsi Media States
@@ -180,6 +115,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
 
   // Scribe & Output States
   const [scribeProcessing, setScribeProcessing] = useState(false);
+  const [scribeError, setScribeError] = useState('');
   const [consultationResult, setConsultationResult] = useState(null);
   const [savedConsultationId, setSavedConsultationId] = useState(null);
   const [pdfGenerating, setPdfGenerating] = useState(false);
@@ -272,7 +208,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
 
   useVacpState(
     'selectedDoctorSlug',
-    selectedDoctor ? toAgentSlug(selectedDoctor.email || selectedDoctor.name) : '',
+    selectedDoctor ? toAgentSlug(selectedDoctor?.email || selectedDoctor?.name) : '',
     {
       bucket: 'selections',
       onRollback: (prevSlug) => {
@@ -789,6 +725,8 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   const sendAudioForScribing = async (audioBlob) => {
     try {
       let data = null;
+      let audioError = '';
+      setScribeError('');
       const doFetch = authFetch || fetch;
 
       if (audioBlob && audioBlob.size > 0) {
@@ -798,9 +736,10 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
         formData.append('audio', file);
         formData.append('meetingUuid', roomData?.roomId || `meet-${Date.now()}`);
         formData.append('patientPhone', patientPhone);
-        formData.append('doctorEmail', selectedDoctor.email);
+        formData.append('doctorEmail', selectedDoctor?.email);
         formData.append('patientAllergies', allergies);
-        formData.append('transcript', activeTranscript);
+        // Only text the user typed themselves is sent along; nothing is pre-written.
+        if (activeTranscript.trim()) formData.append('transcript', activeTranscript.trim());
 
         const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/process-audio`, {
           method: 'POST',
@@ -808,18 +747,21 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
         });
         if (res.ok) {
           data = await res.json();
+        } else {
+          const errBody = await res.json().catch(() => ({}));
+          audioError = errBody.error || `Upload failed (HTTP ${res.status})`;
         }
       }
 
-      if (!data || !data.success) {
-        // Fallback to text dialogue if audio recording was empty or skipped
+      if ((!data || !data.success) && activeTranscript.trim()) {
+        // No usable recording: scribe the notes the user typed
         const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             patientPhone,
             patientAllergies: allergies,
-            doctorEmail: selectedDoctor.email,
+            doctorEmail: selectedDoctor?.email,
             transcript: activeTranscript,
           }),
         });
@@ -828,8 +770,8 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
         }
       }
 
-      if (!data) {
-        throw new Error('Unable to extract clinical note');
+      if (!data || !data.success) {
+        throw new Error(audioError || 'No recording was captured, so no note was produced. Check the microphone and try again.');
       }
 
       if (data?.consultationId) {
@@ -841,7 +783,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             patientPhone,
-            doctorEmail: selectedDoctor.email,
+            doctorEmail: selectedDoctor?.email,
             meetingUuid: roomData?.roomId || `meet-${Date.now()}`,
             clinicalData: data.clinicalData,
             triage: data.triage,
@@ -857,25 +799,10 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
       }
 
       setConsultationResult(data);
-    } catch (_err) {
-      setConsultationResult({
-        success: true,
-        triage: {
-          severity: selectedScenario.id === 'dengue-surge' ? 'High' : 'Medium',
-          rationale: `${selectedScenario.title}: Active symptomatic evaluation with stable hemodynamic telemetry.`,
-          recommendedUrgencyHours: selectedScenario.id === 'dengue-surge' ? 4 : 24,
-        },
-        clinicalData: {
-          symptoms: [selectedScenario.title, 'Systemic fatigue'],
-          diagnosis: [selectedScenario.title],
-          vitals: { bloodPressure: '122/80 mmHg', pulse: '82 bpm', temperature: '101.4°F', spo2: '98%' },
-          prescription: [
-            { medicine: 'Paracetamol', dosage: '650mg', frequency: 'TDS (Three times daily)', duration: '3 days', instructions: 'After meals' },
-            { medicine: 'Cetirizine', dosage: '10mg', frequency: 'OD (Once daily)', duration: '5 days', instructions: 'At bedtime' },
-          ],
-        },
-        allergyAnalysis: { hasConflict: false, conflicts: [] },
-      });
+    } catch (err) {
+      // Nothing is made up when scribing fails; the user sees why and can retry.
+      setConsultationResult(null);
+      setScribeError(err.message || 'The consultation note could not be created.');
     } finally {
       setScribeProcessing(false);
     }
@@ -1004,7 +931,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
           consultationId: savedConsultationId || undefined,
           meetingUuid: roomData?.roomId || undefined,
           patientPhone,
-          doctorEmail: selectedDoctor.email,
+          doctorEmail: selectedDoctor?.email,
           clinicalData: consultationResult.clinicalData,
           triage: consultationResult.triage,
           transcript: activeTranscript,
@@ -1167,7 +1094,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       value={patientName}
                       onChange={(e) => handleNameChange(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-xs"
-                      placeholder="e.g. Kartik Narayana"
+                      placeholder="Full name"
                     />
                   </div>
 
@@ -1178,7 +1105,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       value={patientPhone}
                       onChange={(e) => setPatientPhone(e.target.value)}
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-xs font-mono"
-                      placeholder="9876543210"
+                      placeholder="10-digit mobile number"
                     />
                   </div>
 
@@ -1375,7 +1302,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                   <div className="text-slate-400 mb-1">Active Scenario:</div>
                   <div className="text-white font-semibold">{selectedScenario.title}</div>
                   <div className="text-slate-400 mt-2">Patient Allergies:</div>
-                  <div className="text-amber-400 font-medium">{allergies || 'None'}</div>
+                  <div className="text-amber-400 font-medium">{allergies || 'Not provided yet'}</div>
                 </div>
 
                 {isEmergency && (
@@ -1538,6 +1465,13 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
             <p className="text-xs text-slate-400 mt-2 max-w-md mx-auto leading-relaxed">
               Google Gemini is extracting structured clinical entities (symptoms, vitals, Rx), running 4-level triage, and verifying allergy contraindications.
             </p>
+          </div>
+        )}
+
+        {scribeError && !scribeProcessing && !consultationResult && (
+          <div role="alert" className="mt-8 max-w-xl mx-auto p-4 rounded-xl bg-slate-900 border border-rose-500/60 text-rose-200 text-sm leading-relaxed">
+            <div className="font-semibold text-white mb-1">The note could not be created</div>
+            {scribeError}
           </div>
         )}
 

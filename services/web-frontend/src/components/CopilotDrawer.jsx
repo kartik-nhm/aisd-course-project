@@ -23,8 +23,8 @@ import { useAuth } from '@/lib/auth-context';
 const ROLE_STARTERS = {
   patient: [
     'Prefill my symptoms: 3 days fever and headache in pincode 560001',
-    'Help me select Dr. Priya for a consultation',
-    'Load my longitudinal EHR records for phone 9876543210',
+    'Help me choose an available doctor for a consultation',
+    'Load my longitudinal EHR records',
   ],
   doctor: [
     'Select the next waiting patient in the consultation queue',

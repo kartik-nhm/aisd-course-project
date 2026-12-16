@@ -31,21 +31,12 @@ function compilePrescriptionPDF(jsPDF, consultation, options = {}) {
   const contentWidth = pageWidth - margin * 2;
   let cursorY = margin;
 
-  const doctor = consultation.doctor || {
-    name: 'Dr. Jane Smith, MD',
-    specialty: 'General Medicine & Telehealth',
-    regNumber: 'MCI-894721',
-    clinicName: 'Smart Telehealth Virtual Clinic',
-  };
-
-  const patient = consultation.patient || {
-    name: 'John Doe',
-    age: '34',
-    gender: 'Male',
-    phone: '+91 9876543210',
-    bloodType: 'O+',
-    allergies: ['Penicillin'],
-  };
+  // A prescription must never be printed with stand-in people. Missing details are an error.
+  if (!consultation.doctor || !consultation.patient) {
+    throw new Error('Doctor and patient details are required to compile a prescription');
+  }
+  const doctor = consultation.doctor;
+  const patient = consultation.patient;
 
   const clinical = consultation.clinicalData || {};
   const medications = sanitizePrescriptionItems(clinical.prescription);

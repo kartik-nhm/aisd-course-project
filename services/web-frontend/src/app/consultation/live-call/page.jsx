@@ -56,10 +56,10 @@ function VideoCallContent() {
 
   useEffect(() => {
     const urlMeetingId = searchParams.get('meetingId') || searchParams.get('roomId') || `TeleHealth-${Date.now().toString(36)}`;
-    const urlPhone = searchParams.get('phone') || searchParams.get('phnumber') || searchParams.get('patientPhone') || '9876543210';
-    const urlEmail = searchParams.get('email') || searchParams.get('doctor_email') || searchParams.get('doctorEmail') || 'dr.priya@telehealth.org';
+    const urlPhone = searchParams.get('phone') || searchParams.get('phnumber') || searchParams.get('patientPhone') || '';
+    const urlEmail = searchParams.get('email') || searchParams.get('doctor_email') || searchParams.get('doctorEmail') || '';
     const urlRole = searchParams.get('role') || 'patient';
-    const urlName = searchParams.get('name') || (urlRole === 'doctor' ? 'Dr. Priya Sharma' : 'Kartik Narayana');
+    const urlName = searchParams.get('name') || 'Participant';
     const urlAllergies = searchParams.get('allergies') || searchParams.get('patientAllergies') || '';
 
     setMeetingId(urlMeetingId);

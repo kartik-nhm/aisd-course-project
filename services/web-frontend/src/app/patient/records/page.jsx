@@ -50,8 +50,8 @@ export default function PatientRecordsPage() {
   const { user, demoLogin, authFetch } = useAuth();
   const { registerTool } = useCopilot();
 
-  const [phoneInput, setPhoneInput] = useState('9876543210');
-  const [activePhone, setActivePhone] = useState('9876543210');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [activePhone, setActivePhone] = useState('');
   const [patient, setPatient] = useState(null);
   const [history, setHistory] = useState([]);
   const [documents, setDocuments] = useState([]);
@@ -124,6 +124,10 @@ export default function PatientRecordsPage() {
   }, [authFetch]);
 
   useEffect(() => {
+    if (!activePhone) {
+      setLoading(false);
+      return;
+    }
     fetchRecords(activePhone);
     fetchDocuments(activePhone);
   }, [activePhone, fetchRecords, fetchDocuments]);
@@ -349,7 +353,7 @@ export default function PatientRecordsPage() {
         query,
         localRows: filteredHistory.map((rec, idx) => ({
           consultationId: String(rec._id || `rec-${idx}`),
-          doctorName: rec.doctorName || 'Dr. Priya Sharma, MD',
+          doctorName: rec.doctorName || 'Doctor not recorded',
           triageSeverity: rec.triage?.severity || 'Low',
           diagnosis: (rec.summary_data?.diagnosis || []).join(', '),
           prescriptionCount: (rec.summary_data?.prescription || []).length,
@@ -515,7 +519,7 @@ export default function PatientRecordsPage() {
                 <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
                 <div>
                   <strong className="block text-emerald-200">Drug Allergy Status:</strong>
-                  <span>{patient?.allergies || 'No known drug allergies recorded'}</span>
+                  <span>{patient ? 'No drug allergies on record' : 'Look up a patient to see allergies'}</span>
                 </div>
               </div>
             )}
@@ -745,7 +749,7 @@ export default function PatientRecordsPage() {
                 No consultation records found for {activePhone}
               </h4>
               <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                Start a teleconsultation or try looking up the seeded demo phone number <span className="font-mono text-slate-300">9876543210</span>.
+                Start a teleconsultation to create your first record.
               </p>
               <Link
                 href="/patient/consultation"
@@ -769,7 +773,7 @@ export default function PatientRecordsPage() {
                     </div>
                     <div>
                       <h4 className="text-sm font-bold text-white">
-                        {record.doctorName || 'Dr. Priya Sharma, MD'}
+                        {record.doctorName || 'Doctor not recorded'}
                       </h4>
                       <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
                         <Calendar className="w-3 h-3 text-slate-500" />

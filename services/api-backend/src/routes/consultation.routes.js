@@ -111,18 +111,24 @@ router.get('/doctors', async (_req, res) => {
     }));
     return res.json({ success: true, doctors: enriched });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
 /**
  * Create a new video consultation session (Module 1) and push invite to doctor STOMP queue.
  */
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
 router.post('/room/create', requireAuth(['patient', 'doctor', 'admin']), async (req, res) => {
   try {
     const { patientPhone, doctorEmail, patientName, allergies, scenario } = req.body || {};
-    const resolvedPhone = String(patientPhone || req.auth?.phone || '9876543210').trim();
-    const resolvedDoctor = String(doctorEmail || 'dr.priya@telehealth.org').toLowerCase().trim();
+    const resolvedPhone = String(patientPhone || req.auth?.phone || '').trim();
+    const resolvedDoctor = String(doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || '').toLowerCase().trim();
+    if (!resolvedPhone) return res.status(400).json({ error: 'patientPhone is required' });
+    if (!resolvedDoctor) return res.status(400).json({ error: 'doctorEmail is required: choose an available doctor' });
 
     const room = createConsultationRoom({
       patientPhone: resolvedPhone,
@@ -155,7 +161,7 @@ router.post('/room/create', requireAuth(['patient', 'doctor', 'admin']), async (
 
     return res.json({ success: true, room });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -199,16 +205,11 @@ router.get('/doctor-availability/check', (req, res) => {
  */
 router.post('/scribe/simulate', requireAuth(['doctor', 'patient', 'admin']), async (req, res) => {
   try {
-    const { transcript, patientPhone = '9876543210' } = req.body || {};
-    const sampleDialogue =
-      transcript ||
-      `Doctor: Good morning Kartik, what seems to be the primary complaint today?
-Patient: Doctor, I have had a high fever of 101.4 F, persistent dry cough, and intense body aches for the last 3 days.
-Doctor: Any shortness of breath, chest tightness, or wheezing?
-Patient: No chest tightness, but I feel extremely fatigued and have a scratchy throat.
-Doctor: Let me check your vitals. Temperature is 101.2 F, Blood Pressure is 122/80 mmHg, SpO2 is 98%, and pulse is 82 bpm.
-Doctor: Your respiratory rate and chest sound clear. This indicates an acute upper respiratory tract viral infection.
-Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at night for 5 days, and Saline Nasal Spray BD. Drink plenty of warm fluids and take rest.`;
+    const { transcript, patientPhone = '' } = req.body || {};
+    const sampleDialogue = String(transcript || '').trim();
+    if (!sampleDialogue) {
+      return res.status(400).json({ error: 'transcript is required' });
+    }
 
     const aiOptions = {
       transcript: sampleDialogue,
@@ -246,7 +247,7 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
       excludedDrugs,
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -256,11 +257,14 @@ Doctor: I am prescribing Paracetamol 650mg TDS for 3 days, Cetirizine 10mg OD at
 router.post('/process-audio', requireAuth(['doctor', 'patient', 'admin']), uploadAudio.single('audio'), async (req, res) => {
   try {
     const meetingUuid = String(req.query.meetingUuid || req.body?.meetingUuid || req.query.meetingId || req.body?.meetingId || `meet-${Date.now()}`).trim();
-    const patientPh = String(req.query.patientPhone || req.body?.patientPhone || req.query.phnumber || req.body?.phnumber || req.auth?.phone || '9876543210').trim();
-    const docEmail = String(req.query.doctorEmail || req.body?.doctorEmail || req.query.doctor_email || req.body?.doctor_email || req.auth?.email || 'dr.priya@telehealth.org').toLowerCase().trim();
+    const patientPh = String(req.query.patientPhone || req.body?.patientPhone || req.query.phnumber || req.body?.phnumber || req.auth?.phone || '').trim();
+    const docEmail = String(req.query.doctorEmail || req.body?.doctorEmail || req.query.doctor_email || req.body?.doctor_email || (req.auth?.role === 'doctor' ? req.auth.email : '') || '').toLowerCase().trim();
     const providedTranscript = String(req.body?.transcript || req.query?.transcript || '').trim();
+    if (!patientPh) return res.status(400).json({ error: 'patientPhone is required' });
+    if (!docEmail) return res.status(400).json({ error: 'doctorEmail is required' });
 
     let scribeResult;
+    let transcriptionError = null;
 
     if (req.file?.buffer) {
       try {
@@ -268,6 +272,8 @@ router.post('/process-audio', requireAuth(['doctor', 'patient', 'admin']), uploa
           audioBuffer: req.file.buffer,
           assemblyAiApiKey: env.ASSEMBLYAI_API_KEY,
           assemblyAiBaseUrl: env.ASSEMBLYAI_BASE_URL,
+          sarvamApiKey: env.SARVAM_API_KEY,
+          audioMimeType: req.file.mimetype,
           googleApiKey: env.GOOGLE_API_KEY,
           geminiModel: env.GEMINI_MODEL,
           tokenlabApiKey: env.TOKENLAB_API_KEY,
@@ -276,14 +282,24 @@ router.post('/process-audio', requireAuth(['doctor', 'patient', 'admin']), uploa
           transcript: providedTranscript,
         });
       } catch (aiError) {
-        console.warn('[ConsultationRoute] Live STT fallback:', aiError.message);
+        transcriptionError = aiError;
+        console.warn('[ConsultationRoute] Audio transcription failed:', aiError.message);
       }
     }
 
     if (!scribeResult) {
-      const effectiveTranscript =
-        providedTranscript ||
-        `Doctor: Good day. Patient reported viral fever and upper respiratory congestion during consultation session ${meetingUuid || 'meet-live'}.\nDoctor: Prescribed Paracetamol 650mg and Cetirizine 10mg with hydration.`;
+      // Never invent a transcript. Without a result or a supplied transcript, say so.
+      if (!providedTranscript) {
+        if (!req.file?.buffer) {
+          return res.status(400).json({ success: false, error: 'Send an audio recording or a transcript.' });
+        }
+        return res.status(503).json({
+          success: false,
+          code: 'TRANSCRIPTION_UNAVAILABLE',
+          error: `Transcription unavailable. ${transcriptionError ? transcriptionError.message : 'No speech-to-text service is configured.'}`,
+        });
+      }
+      const effectiveTranscript = providedTranscript;
 
       const aiOptions = {
         transcript: effectiveTranscript,
@@ -301,7 +317,8 @@ router.post('/process-audio', requireAuth(['doctor', 'patient', 'admin']), uploa
 
       scribeResult = {
         transcript: effectiveTranscript,
-        confidence: providedTranscript ? 0.98 : 0.94,
+        confidence: null,
+        transcriptionProvider: 'provided-transcript',
         clinicalData,
         triage,
         processedAt: new Date().toISOString(),
@@ -344,30 +361,33 @@ router.post('/process-audio', requireAuth(['doctor', 'patient', 'admin']), uploa
       triage: scribeResult.triage,
       clinicalData: scribeResult.clinicalData,
       transcript: scribeResult.transcript,
+      transcriptionProvider: scribeResult.transcriptionProvider || null,
       allergyAnalysis,
       excludedDrugs,
     });
   } catch (error) {
     console.error('[ConsultationRoute] process-audio failed:', error);
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
 async function persistConsultationNote(req, existingDoc = null, { forceDraft = false } = {}) {
   const body = req.body || {};
-  const patientPhone = String(body.patientPhone || existingDoc?.patient_phonenumber || '9876543210').trim();
+  const patientPhone = String(body.patientPhone || existingDoc?.patient_phonenumber || '').trim();
   const doctorEmail = String(
-    body.doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || existingDoc?.doctor_email_id || 'dr.priya@telehealth.org'
+    body.doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || existingDoc?.doctor_email_id || ''
   )
     .toLowerCase()
     .trim();
+  if (!patientPhone) throw httpError(400, 'patientPhone is required');
+  if (!doctorEmail) throw httpError(400, 'doctorEmail is required');
   const meetingUuid = String(body.meetingUuid || existingDoc?.meetingUuid || `meet-${Date.now()}`).trim();
   const rawPrescription = Array.isArray(body.clinicalData?.prescription)
     ? JSON.parse(JSON.stringify(body.clinicalData.prescription))
     : null;
   const clinicalData = body.clinicalData ? JSON.parse(JSON.stringify(body.clinicalData)) : existingDoc?.summary_data;
   const triage = body.triage || existingDoc?.triage || { severity: 'Low', rationale: 'Routine telehealth review', recommendedUrgencyHours: 48 };
-  const transcript = body.transcript !== undefined ? body.transcript : (existingDoc?.context || 'Direct consultation note created by doctor');
+  const transcript = body.transcript !== undefined ? body.transcript : (existingDoc?.context || '');
 
   let excludedDrugs = [];
   if (clinicalData && Array.isArray(clinicalData.prescription)) {
@@ -685,7 +705,7 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
       validation,
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -742,7 +762,7 @@ router.get('/records/:patientPhone', requireAuth(['patient', 'doctor', 'admin'])
       documents,
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -798,7 +818,7 @@ router.post(
 
       return res.status(201).json({ success: true, document });
     } catch (error) {
-      return res.status(500).json({ error: error.message });
+      return res.status(error.status || 500).json({ error: error.message });
     }
   }
 );
@@ -816,7 +836,7 @@ router.get('/records/:patientPhone/documents', requireAuth(['patient', 'doctor',
       .lean();
     return res.json({ success: true, documents });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -850,7 +870,7 @@ router.delete('/records/:patientPhone/documents/:uuid', requireAuth(['patient', 
 
     return res.json({ success: true, deleted: true, uuid });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -896,7 +916,7 @@ router.patch('/patient/:phone', requireAuth(['patient', 'doctor']), async (req, 
 
     return res.json({ success: true, patient: updated });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -915,7 +935,7 @@ router.get('/audit-logs', requireAuth(['doctor', 'pharmacist', 'admin']), async 
     const logs = await AuditLog.find(filter).sort({ timestamp: -1 }).limit(limit).lean();
     return res.json({ success: true, count: logs.length, logs });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -946,9 +966,9 @@ router.get('/prescription/pdf/:consultationId', requireAuth(['patient', 'doctor'
         triage: consultation.triage,
         isSigned: Boolean(consultation.isSigned),
         doctor: {
-          name: consultation.doctorName || doctorProfile?.name || 'Attending Physician',
+          name: consultation.doctorName || doctorProfile?.name || 'Doctor name not on file',
           specialty: doctorProfile?.specialty || 'General Medicine & Telehealth',
-          regNumber: consultation.doctorRegNumber || doctorProfile?.regNumber || 'Registered Medical Practitioner',
+          regNumber: consultation.doctorRegNumber || doctorProfile?.regNumber || 'Not on file',
           clinicName: consultation.clinicName || doctorProfile?.clinicName || 'Smart Telehealth Virtual Clinic',
         },
         patient: {
@@ -984,7 +1004,7 @@ router.get('/prescription/pdf/:consultationId', requireAuth(['patient', 'doctor'
     return res.send(pdfBuffer);
   } catch (error) {
     console.error('[ConsultationRoute] PDF Generation error:', error);
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -997,7 +1017,7 @@ router.post('/check-allergy-conflict', requireAuth(['doctor', 'patient', 'admin'
     const analysis = checkDrugAllergyConflict(patientAllergies, prescribedMedicines);
     return res.json({ success: true, ...analysis });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -1025,7 +1045,7 @@ router.post('/validate-prescription', requireAuth(['doctor', 'patient', 'admin']
     });
     return res.json({ success: true, ...validation });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    return res.status(error.status || 500).json({ error: error.message });
   }
 });
 
