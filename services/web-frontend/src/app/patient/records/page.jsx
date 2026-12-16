@@ -173,6 +173,31 @@ export default function PatientRecordsPage() {
     );
   };
 
+  const [historyDownloading, setHistoryDownloading] = useState(false);
+  const downloadFullHistory = async () => {
+    const phone = patient?.phone || activePhone;
+    if (!phone) return;
+    setHistoryDownloading(true);
+    setError('');
+    try {
+      const res = await authFetch(`/api/records/${encodeURIComponent(phone)}/history.pdf`);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error || data?.message || 'Could not download the visit history');
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Visit-history-${phone}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setHistoryDownloading(false);
+    }
+  };
+
   const handleUploadDocument = async (e) => {
     e.preventDefault();
     setDocError('');
@@ -464,6 +489,20 @@ export default function PatientRecordsPage() {
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               </button>
             </form>
+
+            <button
+              type="button"
+              onClick={downloadFullHistory}
+              disabled={historyDownloading || !activePhone}
+              data-agent-id="records.btn.download-history"
+              data-agent-action="download-history-pdf"
+              data-agent-risk="read"
+              data-agent-label="Download full history (PDF)"
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-xs font-semibold text-white flex items-center gap-1.5 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {historyDownloading ? 'Preparing...' : 'Download full history (PDF)'}
+            </button>
 
             <Link
               href="/patient/consultation"

@@ -10,6 +10,8 @@ const consultationRoutes = require('./routes/consultation.routes');
 const pharmacyRoutes = require('./routes/pharmacy.routes');
 const chatRoutes = require('./routes/chat.routes');
 const copilotRoutes = require('./routes/copilot.routes');
+const doctorRoutes = require('./routes/doctor.routes');
+const recordsRoutes = require('./routes/records.routes');
 const mcpServer = require('../../mcp-server/index');
 
 const app = express();
@@ -42,6 +44,8 @@ app.use('/api/consultation', consultationRoutes);
 app.use('/api/pharmacy', pharmacyRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/copilot', copilotRoutes);
+app.use('/api/doctor', doctorRoutes);
+app.use('/api/records', recordsRoutes);
 
 // Mount Streamable HTTP MCP endpoint
 app.use(
