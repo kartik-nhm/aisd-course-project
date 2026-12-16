@@ -5,6 +5,8 @@
 
 const {
   detectSurges,
+  detectStatisticalSurges,
+  evaluateStatisticalSurveillance,
   normalizeCondition,
   getRecommendedMedicines,
   isCommunicable,
@@ -12,19 +14,45 @@ const {
   NON_COMMUNICABLE_CONDITIONS,
   ESSENTIAL_MEDICINES_MAP,
 } = require('./surgeDetector');
+const {
+  CONDITION_REGIMEN_MULTIPLIERS,
+  normalizeClinicalDiagnosis,
+  estimateProjectedSkuDemand,
+  estimatePharmacyDaysOfSupply,
+  computeUpdatedBaselineStats,
+  computeSpatialBaseline,
+  scoreEarsC2PoissonGamma,
+} = require('./statisticalDetector');
 const { broadcastStompAlert, sendEmailAdvisory, processAndDispatchAlerts } = require('./alertDispatcher');
-const { InventoryManager } = require('./inventoryManager');
+const {
+  InventoryManager,
+  parseCanonicalMedicine,
+  isBatchExpired,
+  MEDICINE_ALIAS_TABLE,
+} = require('./inventoryManager');
 
 module.exports = {
   detectSurges,
+  detectStatisticalSurges,
+  evaluateStatisticalSurveillance,
   normalizeCondition,
+  normalizeClinicalDiagnosis,
   getRecommendedMedicines,
   isCommunicable,
   COMMUNICABLE_CONDITIONS,
   NON_COMMUNICABLE_CONDITIONS,
   ESSENTIAL_MEDICINES_MAP,
+  CONDITION_REGIMEN_MULTIPLIERS,
+  estimateProjectedSkuDemand,
+  estimatePharmacyDaysOfSupply,
+  computeUpdatedBaselineStats,
+  computeSpatialBaseline,
+  scoreEarsC2PoissonGamma,
   broadcastStompAlert,
   sendEmailAdvisory,
   processAndDispatchAlerts,
   InventoryManager,
+  parseCanonicalMedicine,
+  isBatchExpired,
+  MEDICINE_ALIAS_TABLE,
 };

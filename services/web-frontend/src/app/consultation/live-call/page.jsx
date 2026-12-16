@@ -19,10 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { JITSI_DOMAIN, BACKEND_BASE_URL } from '@/lib/runtime-config';
+import { useAuth } from '@/lib/auth-context';
 
 function VideoCallContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { token, authFetch } = useAuth() || {};
 
   const jitsiContainer = useRef(null);
   const jitsiApiRef = useRef(null);
@@ -106,8 +108,13 @@ function VideoCallContent() {
       formData.append('patientAllergies', patientAllergies);
 
       const uploadUrl = `${BACKEND_BASE_URL}/api/consultation/process-audio`;
-      const uploadPromise = fetch(uploadUrl, {
+      const doFetch = authFetch || fetch;
+      const activeToken =
+        token || (typeof window !== 'undefined' ? window.localStorage.getItem('token') : null);
+      const headers = !authFetch && activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
+      const uploadPromise = doFetch(uploadUrl, {
         method: 'POST',
+        ...(headers ? { headers } : {}),
         body: formData,
       });
 
@@ -149,9 +156,16 @@ function VideoCallContent() {
     setTranscriptionStatus('transcripting');
 
     try {
-      const response = await fetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
+      const doFetch = authFetch || fetch;
+      const activeToken =
+        token || (typeof window !== 'undefined' ? window.localStorage.getItem('token') : null);
+      const headers = { 'Content-Type': 'application/json' };
+      if (!authFetch && activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
+      }
+      const response = await doFetch(`${BACKEND_BASE_URL}/api/consultation/scribe/simulate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           meetingUuid: meetingId,
           patientPhone: phoneNumber,
@@ -513,6 +527,10 @@ function VideoCallContent() {
             <button
               type="button"
               onClick={startRecording}
+              data-agent-id="livecall.btn.start-scribe"
+              data-agent-action="start-recording"
+              data-agent-risk="write"
+              data-agent-label="Start Ambient Scribe"
               className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition"
             >
               <Mic className="w-3.5 h-3.5" />
@@ -524,6 +542,10 @@ function VideoCallContent() {
             <button
               type="button"
               onClick={stopRecording}
+              data-agent-id="livecall.btn.stop-scribe"
+              data-agent-action="stop-recording"
+              data-agent-risk="write"
+              data-agent-label="Stop and Extract Note"
               className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition"
             >
               <Square className="w-3.5 h-3.5" />
@@ -535,6 +557,10 @@ function VideoCallContent() {
             <button
               type="button"
               onClick={() => setShowSummaryModal(true)}
+              data-agent-id="livecall.btn.view-note"
+              data-agent-action="view-scribe-note"
+              data-agent-risk="read"
+              data-agent-label="View Scribe Note"
               className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-sm transition"
             >
               <FileText className="w-3.5 h-3.5" />

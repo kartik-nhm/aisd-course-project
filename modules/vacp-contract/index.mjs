@@ -1,0 +1,36 @@
+import vacpContract from './index.js';
+
+export const {
+  VACP_ERROR_CODES,
+  DEFAULT_ERROR_MESSAGES,
+  RECOVERABLE_ERROR_CODES,
+  createVacpError,
+  isVacpError,
+  VACP_NODE_KINDS,
+  VACP_EDGE_RELATIONS,
+  VACP_RISK_LEVELS,
+  VACP_EXECUTE_STATUSES,
+  VACP_AGGREGATION_OPS,
+  VACP_SORT_DIRECTIONS,
+  MAX_INSPECT_DATA_LIMIT,
+  DEFAULT_INSPECT_DATA_LIMIT,
+  CapabilityGraphSchema,
+  StateSnapshotSchema,
+  ActionDescriptorSchema,
+  ExecuteRequestSchema,
+  ExecuteResponseSchema,
+  InspectDataQuerySchema,
+  InspectDataResultSchema,
+  VACP_JSON_SCHEMAS,
+  validateCapabilityGraph,
+  validateStateSnapshot,
+  validateActionDescriptor,
+  validateExecuteRequest,
+  validateExecuteResponse,
+  validateInspectDataQuery,
+  validateInspectDataResult,
+  validateParamsAgainstSchema,
+  computeStateDiff,
+} = vacpContract;
+
+export default vacpContract;

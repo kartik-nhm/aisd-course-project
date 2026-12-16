@@ -8,11 +8,16 @@ const {
   sanitizePrescriptionItems,
   validateAndSanitizePrescription,
   validateDosageBounds,
+  validatePrescriptionItem,
+  validateFullPrescription,
   checkScheduleXExclusions,
+  checkScheduleXDrug,
   standardizeFrequency,
+  normalizePrescriptionItem,
   FREQUENCY_MAP,
+  STANDARD_FREQUENCIES,
   SCHEDULE_X_DRUGS,
-} = require('./dosageParser');
+} = require('./rxSafety');
 const { checkDrugAllergyConflict, DRUG_ALLERGY_MATRIX } = require('./allergyChecker');
 
 module.exports = {
@@ -20,9 +25,14 @@ module.exports = {
   sanitizePrescriptionItems,
   validateAndSanitizePrescription,
   validateDosageBounds,
+  validatePrescriptionItem,
+  validateFullPrescription,
   checkScheduleXExclusions,
+  checkScheduleXDrug,
   standardizeFrequency,
+  normalizePrescriptionItem,
   FREQUENCY_MAP,
+  STANDARD_FREQUENCIES,
   SCHEDULE_X_DRUGS,
   checkDrugAllergyConflict,
   DRUG_ALLERGY_MATRIX,

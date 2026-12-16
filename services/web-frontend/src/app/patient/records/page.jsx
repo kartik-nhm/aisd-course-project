@@ -5,6 +5,14 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { useCopilot, toAgentSlug } from '@/lib/copilot-context';
+import {
+  useVacpEntity,
+  useVacpState,
+  useVacpAction,
+  useVacpDataHandle,
+} from '@/lib/vacp/VacpProvider';
+import { inspectBackendOrLocalData } from '@/lib/vacp/schema';
 import {
   FileText,
   Download,
@@ -40,6 +48,7 @@ function readFileAsDataUrl(file) {
 
 export default function PatientRecordsPage() {
   const { user, demoLogin, authFetch } = useAuth();
+  const { registerTool } = useCopilot();
 
   const [phoneInput, setPhoneInput] = useState('9876543210');
   const [activePhone, setActivePhone] = useState('9876543210');
@@ -57,6 +66,7 @@ export default function PatientRecordsPage() {
   const [uploading, setUploading] = useState(false);
   const [docError, setDocError] = useState('');
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [dateFilter, setDateFilter] = useState('ALL'); // 'ALL' | '7D' | '30D'
 
   // Sync phone with signed-in patient if applicable
   useEffect(() => {
@@ -117,6 +127,33 @@ export default function PatientRecordsPage() {
     fetchRecords(activePhone);
     fetchDocuments(activePhone);
   }, [activePhone, fetchRecords, fetchDocuments]);
+
+  useEffect(() => {
+    return registerTool({
+      name: 'ui_load_patient_records',
+      description: 'Lookup and load patient EHR history and lab documents by phone number.',
+      risk: 'read',
+      targetAgentId: 'records.input.phone',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          phone: { type: 'string' },
+        },
+        required: ['phone'],
+      },
+      handler: async ({ phone } = {}) => {
+        const clean = String(phone || '').trim();
+        if (!clean) return { loaded: false, error: 'Phone number required' };
+        setPhoneInput(clean);
+        if (clean === activePhone) {
+          await Promise.all([fetchRecords(clean), fetchDocuments(clean)]);
+        } else {
+          setActivePhone(clean);
+        }
+        return { loaded: true, phone: clean };
+      },
+    });
+  }, [registerTool, activePhone, fetchRecords, fetchDocuments]);
 
   const handleLookupSubmit = (e) => {
     e.preventDefault();
@@ -233,6 +270,137 @@ export default function PatientRecordsPage() {
 
   const latestVitals = history[0]?.summary_data?.vitals || {};
   const allergyAlert = hasKnownAllergies(patient?.allergies);
+  const filteredHistory = history.filter((record) => {
+    if (dateFilter === 'ALL') return true;
+    const days = dateFilter === '7D' ? 7 : 30;
+    const dt = record?.datetime ? new Date(record.datetime).getTime() : 0;
+    if (!dt || Number.isNaN(dt)) return true;
+    return Date.now() - dt <= days * 24 * 60 * 60 * 1000;
+  });
+
+  useVacpEntity({
+    id: 'records.portal',
+    kind: 'portal',
+    title: 'Patient Electronic Health Records',
+    description: 'Longitudinal consultation summaries, vital history, lab documents, and signed PDF prescriptions.',
+    edges: [
+      { to: 'records.filter.phone', relation: 'contains' },
+      { to: 'records.table.history', relation: 'contains' },
+      { to: 'records.panel.documents', relation: 'contains' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'records.filter.phone',
+    kind: 'control',
+    title: 'Patient Phone Lookup',
+    description: 'Search longitudinal EHR records and documents by patient phone.',
+    domAgentId: 'records.input.phone',
+    edges: [
+      { to: 'records.table.history', relation: 'filters' },
+      { to: 'records.panel.documents', relation: 'filters' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'records.table.history',
+    kind: 'table',
+    title: 'Consultation & Prescription History',
+    description: 'Chronological consultation notes, diagnoses, and prescribed regimens.',
+    dataHandleId: 'patient_records_ds',
+  });
+
+  useVacpEntity({
+    id: 'records.panel.documents',
+    kind: 'view',
+    title: 'Medical Documents & Lab Reports',
+    description: 'Uploaded lab reports, scans, and discharge summaries.',
+    domAgentId: 'records.doc.upload',
+  });
+
+  useVacpState('dateFilter', dateFilter, {
+    bucket: 'params',
+    onRollback: (prevVal) => setDateFilter(String(prevVal || 'ALL')),
+  });
+  useVacpState('recordsLoadedCount', filteredHistory.length, { bucket: 'summaryMetrics' });
+  useVacpState('documentsCount', documents.length, { bucket: 'summaryMetrics' });
+  useVacpState('hasAllergyAlert', allergyAlert, { bucket: 'summaryMetrics' });
+
+  const patientRecordsSchema = {
+    dataHandleId: 'patient_records_ds',
+    description: 'Scoped longitudinal consultation records (diagnosis, triageSeverity, datetime, doctorName, prescriptionCount).',
+    piiPolicy: 'rbac_scoped_clinical_summary',
+    fields: [
+      { name: 'consultationId', type: 'string' },
+      { name: 'doctorName', type: 'string' },
+      { name: 'triageSeverity', type: 'string' },
+      { name: 'diagnosis', type: 'string' },
+      { name: 'prescriptionCount', type: 'number' },
+      { name: 'datetime', type: 'string' },
+    ],
+  };
+
+  useVacpDataHandle('patient_records_ds', {
+    schema: patientRecordsSchema,
+    queryFn: (query) =>
+      inspectBackendOrLocalData({
+        backendBaseUrl: BACKEND_BASE_URL,
+        authFetch,
+        query,
+        localRows: filteredHistory.map((rec, idx) => ({
+          consultationId: String(rec._id || `rec-${idx}`),
+          doctorName: rec.doctorName || 'Dr. Priya Sharma, MD',
+          triageSeverity: rec.triage?.severity || 'Low',
+          diagnosis: (rec.summary_data?.diagnosis || []).join(', '),
+          prescriptionCount: (rec.summary_data?.prescription || []).length,
+          datetime: rec.datetime || null,
+        })),
+        schema: patientRecordsSchema,
+      }),
+  });
+
+  useVacpAction({
+    id: 'records.load_by_phone',
+    targetRef: 'records.filter.phone',
+    title: 'Load Records by Phone',
+    description: 'Load patient EHR history and lab documents for a given phone number.',
+    risk: 'read',
+    domAgentId: 'records.input.phone',
+    parametersSchema: {
+      type: 'object',
+      properties: { phone: { type: 'string' } },
+      required: ['phone'],
+    },
+    handler: async ({ phone }) => {
+      const clean = String(phone || '').trim();
+      setPhoneInput(clean);
+      if (clean === activePhone) {
+        await Promise.all([fetchRecords(clean), fetchDocuments(clean)]);
+      } else {
+        setActivePhone(clean);
+      }
+      return { loaded: true };
+    },
+  });
+
+  useVacpAction({
+    id: 'records.filter_by_date',
+    targetRef: 'records.table.history',
+    title: 'Filter Records by Date Window',
+    description: 'Filter consultation history timeline to ALL, last 7 days (7D), or last 30 days (30D).',
+    risk: 'read',
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        window: { type: 'string', enum: ['ALL', '7D', '30D'] },
+      },
+      required: ['window'],
+    },
+    handler: async ({ window: win = 'ALL' }) => {
+      setDateFilter(win);
+      return { dateFilter: win };
+    },
+  });
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -258,12 +426,20 @@ export default function PatientRecordsPage() {
                   type="tel"
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
+                  data-agent-id="records.input.phone"
+                  data-agent-action="input-phone"
+                  data-agent-risk="read"
+                  data-agent-label="Patient Phone Lookup Input"
                   placeholder="Patient phone"
                   className="pl-8 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white font-mono w-36 focus:outline-none focus:border-blue-500"
                 />
               </div>
               <button
                 type="submit"
+                data-agent-id="records.btn.lookup"
+                data-agent-action="lookup-records"
+                data-agent-risk="read"
+                data-agent-label="Lookup Patient Records"
                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white transition"
               >
                 Lookup
@@ -274,6 +450,10 @@ export default function PatientRecordsPage() {
                   fetchRecords(activePhone);
                   fetchDocuments(activePhone);
                 }}
+                data-agent-id="records.btn.refresh"
+                data-agent-action="refresh-records"
+                data-agent-risk="read"
+                data-agent-label="Refresh Records"
                 className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
                 title="Refresh Records"
               >
@@ -415,12 +595,20 @@ export default function PatientRecordsPage() {
               type="text"
               value={docTitle}
               onChange={(e) => setDocTitle(e.target.value)}
+              data-agent-id="records.doc.title-input"
+              data-agent-action="input-doc-title"
+              data-agent-risk="read"
+              data-agent-label="Medical Report Title"
               placeholder="Report title (e.g. CBC Blood Panel)"
               className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
             />
             <select
               value={docType}
               onChange={(e) => setDocType(e.target.value)}
+              data-agent-id="records.doc.type-select"
+              data-agent-action="select-doc-type"
+              data-agent-risk="read"
+              data-agent-label="Medical Document Type"
               className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-blue-500"
             >
               <option value="Lab Report">Lab Report</option>
@@ -433,11 +621,19 @@ export default function PatientRecordsPage() {
               type="file"
               accept=".pdf,image/*,.txt"
               onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+              data-agent-id="records.doc.file-input"
+              data-agent-action="select-doc-file"
+              data-agent-risk="read"
+              data-agent-label="Select Medical Report File"
               className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 file:text-xs"
             />
             <button
               type="submit"
               disabled={uploading}
+              data-agent-id="records.doc.upload"
+              data-agent-action="upload-document"
+              data-agent-risk="write"
+              data-agent-label="Upload Medical Report"
               className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <Upload className="w-3.5 h-3.5" />
@@ -453,8 +649,9 @@ export default function PatientRecordsPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {documents.map((doc) => {
-                const docKey = doc.uuid || doc._id || doc.fileName;
+              {documents.map((doc, docIdx) => {
+                const docKey = doc.uuid || doc._id || `doc-${docIdx}`;
+                const docSlug = toAgentSlug(doc.uuid || doc._id || `doc-${docIdx}`);
                 return (
                   <div
                     key={docKey}
@@ -476,6 +673,11 @@ export default function PatientRecordsPage() {
                       <button
                         type="button"
                         onClick={() => setPreviewDoc(doc)}
+                        data-agent-id="records.doc.preview"
+                        data-agent-entity-id={docSlug}
+                        data-agent-action="preview-document"
+                        data-agent-risk="read"
+                        data-agent-label={`Preview Document ${docIdx + 1}`}
                         className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white transition"
                         title="Preview / Download"
                       >
@@ -484,6 +686,11 @@ export default function PatientRecordsPage() {
                       <button
                         type="button"
                         onClick={() => handleDeleteDocument(doc)}
+                        data-agent-id="records.doc.delete"
+                        data-agent-entity-id={docSlug}
+                        data-agent-action="delete-document"
+                        data-agent-risk="write"
+                        data-agent-label={`Delete Document ${docIdx + 1}`}
                         className="p-2 rounded-lg bg-slate-900 hover:bg-rose-600/20 text-slate-300 hover:text-rose-400 transition"
                         title="Delete Document"
                       >
@@ -499,18 +706,39 @@ export default function PatientRecordsPage() {
 
         {/* Consultation Records Timeline */}
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Clock className="w-4 h-4 text-purple-400" />
-              Consultation & Prescription History ({history.length} records)
+              Consultation & Prescription History ({filteredHistory.length} records)
             </h3>
+            <div className="flex items-center gap-1.5">
+              {['ALL', '7D', '30D'].map((win) => (
+                <button
+                  key={win}
+                  type="button"
+                  onClick={() => setDateFilter(win)}
+                  data-agent-id="records.btn.date-filter"
+                  data-agent-entity-id={win.toLowerCase()}
+                  data-agent-action="filter-by-date"
+                  data-agent-risk="read"
+                  data-agent-label={`Filter records ${win}`}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition ${
+                    dateFilter === win
+                      ? 'bg-blue-600 border-blue-500 text-white'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {win}
+                </button>
+              ))}
+            </div>
           </div>
 
           {loading ? (
             <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl text-xs text-slate-400">
               Loading longitudinal consultation records...
             </div>
-          ) : history.length === 0 ? (
+          ) : filteredHistory.length === 0 ? (
             <div className="p-12 text-center bg-slate-900 border border-slate-800 rounded-3xl">
               <FileText className="w-10 h-10 text-slate-600 mx-auto mb-3" />
               <h4 className="text-sm font-semibold text-slate-300">
@@ -528,7 +756,7 @@ export default function PatientRecordsPage() {
               </Link>
             </div>
           ) : (
-            history.map((record, index) => (
+            filteredHistory.map((record, index) => (
               <div
                 key={record._id || index}
                 className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-6"
@@ -568,6 +796,11 @@ export default function PatientRecordsPage() {
                     <button
                       type="button"
                       onClick={() => downloadPdf(record._id)}
+                      data-agent-id="records.btn.download-pdf"
+                      data-agent-entity-id={toAgentSlug(record._id || `rec-${index}`)}
+                      data-agent-action="download-pdf"
+                      data-agent-risk="read"
+                      data-agent-label={`Download Prescription PDF ${index + 1}`}
                       className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow-lg shadow-purple-600/20 flex items-center gap-2 transition"
                     >
                       <Download className="w-3.5 h-3.5" />

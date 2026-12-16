@@ -31,6 +31,8 @@ import {
   WEBSOCKET_URL,
 } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { useCopilot, toAgentSlug } from '@/lib/copilot-context';
+import { useVacpEntity, useVacpState, useVacpAction } from '@/lib/vacp/VacpProvider';
 import {
   checkScheduleXDrug,
   validatePrescriptionItem,
@@ -58,6 +60,7 @@ function normalizeRxCheck(item) {
 
 export default function PatientConsultationPage() {
   const { user, token, authFetch } = useAuth() || {};
+  const { registerTool } = useCopilot();
 
   // Available Physicians
   const [doctors, setDoctors] = useState([
@@ -162,6 +165,7 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   const [callDuration, setCallDuration] = useState(0);
   const [callSignalStatus, setCallSignalStatus] = useState(null); // 'ringing' | 'accepted' | 'rejected' | null
   const [callSignalMessage, setCallSignalMessage] = useState('');
+  const [isEmergency, setIsEmergency] = useState(false);
 
   // Jitsi, STOMP & Web Audio Refs
   const jitsiContainerRef = useRef(null);
@@ -205,6 +209,153 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
     }
   }, [user]);
 
+  // Sync emergency triage state across chat/session so consult.create_room disables dynamically
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncEmergency = () => {
+      try {
+        setIsEmergency(window.sessionStorage.getItem('telehealth_emergency_active') === '1');
+      } catch {
+        setIsEmergency(false);
+      }
+    };
+    syncEmergency();
+    window.addEventListener('telehealth:emergency-changed', syncEmergency);
+    return () => window.removeEventListener('telehealth:emergency-changed', syncEmergency);
+  }, []);
+
+  const clearEmergencyFlag = () => {
+    setIsEmergency(false);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem('telehealth_emergency_active');
+        window.dispatchEvent(new CustomEvent('telehealth:emergency-changed', { detail: { isEmergency: false } }));
+      } catch {}
+    }
+  };
+
+  useVacpEntity({
+    id: 'consult.portal',
+    kind: 'portal',
+    title: 'Telehealth Consultation Studio',
+    description: 'Select an attending physician, verify allergies, and launch WebRTC consultation.',
+    edges: [
+      { to: 'consult.select.doctor', relation: 'contains' },
+      { to: 'consult.select.scenario', relation: 'contains' },
+      { to: 'consult.btn.create-room', relation: 'contains' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'consult.select.doctor',
+    kind: 'control',
+    title: 'Attending Physician Selector',
+    description: 'Select an available physician for teleconsultation.',
+    domAgentId: 'consult.doctor.select',
+  });
+
+  useVacpEntity({
+    id: 'consult.select.scenario',
+    kind: 'control',
+    title: 'Clinical Presentation Scenario',
+    description: 'Select clinical presentation dialogue preset.',
+    domAgentId: 'consult.scenario.select',
+  });
+
+  useVacpEntity({
+    id: 'consult.btn.create-room',
+    kind: 'control',
+    title: 'Launch Live Jitsi Consultation',
+    description: 'Create WebRTC room and ring the selected physician via STOMP.',
+    domAgentId: 'consult.btn.start-call',
+  });
+
+  useVacpState(
+    'selectedDoctorSlug',
+    selectedDoctor ? toAgentSlug(selectedDoctor.email || selectedDoctor.name) : '',
+    {
+      bucket: 'selections',
+      onRollback: (prevSlug) => {
+        const match = doctors.find(
+          (d) => toAgentSlug(d.email || d.name) === String(prevSlug || '')
+        );
+        if (match) setSelectedDoctor(match);
+      },
+    }
+  );
+  useVacpState('selectedScenarioId', selectedScenario?.id || '', {
+    bucket: 'params',
+    onRollback: (prevId) => {
+      const match = clinicalScenarios.find((s) => s.id === prevId);
+      if (match) handleScenarioChange(match);
+    },
+  });
+  useVacpState('isEmergency', isEmergency, { bucket: 'summaryMetrics' });
+  useVacpState('callActive', callActive, { bucket: 'summaryMetrics' });
+
+  useVacpAction({
+    id: 'consult.list_available_doctors',
+    targetRef: 'consult.select.doctor',
+    title: 'List Available Doctors',
+    description: 'Return available attending physicians and their specialties without exposing raw emails.',
+    risk: 'read',
+    parametersSchema: { type: 'object', properties: {} },
+    handler: async () => ({
+      doctors: doctors.map((d) => ({
+        slug: toAgentSlug(d.email || d.name),
+        name: d.name,
+        specialty: d.specialty,
+        clinicName: d.clinicName,
+        isAvailable: Boolean(d.isAvailable),
+      })),
+    }),
+  });
+
+  useVacpAction({
+    id: 'consult.select_doctor',
+    targetRef: 'consult.select.doctor',
+    title: 'Select Attending Physician',
+    description: 'Select an attending physician by sanitized slug.',
+    risk: 'read',
+    domAgentId: 'consult.doctor.select',
+    parametersSchema: {
+      type: 'object',
+      properties: { doctorSlug: { type: 'string' } },
+      required: ['doctorSlug'],
+    },
+    handler: async ({ doctorSlug }) => {
+      const targetSlug = toAgentSlug(doctorSlug);
+      const match = doctors.find(
+        (d) => toAgentSlug(d.email || d.name) === targetSlug || toAgentSlug(d.name).includes(targetSlug)
+      );
+      if (!match) return { selected: false, error: 'Doctor not found' };
+      setSelectedDoctor(match);
+      return { selected: true, doctorSlug: toAgentSlug(match.email || match.name), name: match.name };
+    },
+  });
+
+  useVacpAction({
+    id: 'consult.create_room',
+    targetRef: 'consult.btn.create-room',
+    title: 'Create Teleconsultation Room',
+    description: 'Launch live Jitsi consultation room (disabled automatically if emergency triage is active).',
+    risk: 'write',
+    domAgentId: 'consult.btn.start-call',
+    enabled: !isEmergency && !callActive && !isCreatingRoom,
+    disabledReason: isEmergency
+      ? 'Emergency triage active (isEmergency === true). Call 108 / 112 immediately instead of standard teleconsultation booking.'
+      : callActive
+      ? 'Consultation room is already active'
+      : isCreatingRoom
+      ? 'Room initialization already in progress'
+      : null,
+    parametersSchema: { type: 'object', properties: {} },
+    handler: async () => {
+      await startCall();
+      return { started: true, doctorSlug: toAgentSlug(selectedDoctor?.email || selectedDoctor?.name) };
+    },
+  });
+
   // Live STOMP Signaling Client for Patient Call Invites & Doctor Response
   useEffect(() => {
     const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null) || 'demo-patient-token';
@@ -232,6 +383,27 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
               setCallSignalStatus('ringing');
               setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'physician'}...`);
             }
+          } catch (_err) {}
+        });
+
+        client.subscribe('/topic/doctors/availability', (msg) => {
+          try {
+            const payload = JSON.parse(msg.body || '{}');
+            const email = String(payload.email || '').toLowerCase().trim();
+            if (!email) return;
+            const nextAvailable = Boolean(payload.available);
+            setDoctors((prev) =>
+              prev.map((d) =>
+                String(d.email || '').toLowerCase().trim() === email
+                  ? { ...d, isAvailable: nextAvailable }
+                  : d
+              )
+            );
+            setSelectedDoctor((prev) =>
+              prev && String(prev.email || '').toLowerCase().trim() === email
+                ? { ...prev, isAvailable: nextAvailable }
+                : prev
+            );
           } catch (_err) {}
         });
       },
@@ -264,6 +436,44 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
     setSelectedScenario(sc);
     setActiveTranscript(sc.dialogue(patientName));
   };
+
+  useEffect(() => {
+    return registerTool({
+      name: 'ui_select_consultation_doctor',
+      description: 'Select an attending physician and/or clinical presentation scenario on the Consultation Studio.',
+      risk: 'read',
+      targetAgentId: 'consult.doctor.select',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          doctorSlug: { type: 'string' },
+          scenarioId: { type: 'string' },
+        },
+      },
+      handler: async ({ doctorSlug, scenarioId } = {}) => {
+        let matchedDoctor = null;
+        if (doctorSlug) {
+          const targetSlug = toAgentSlug(doctorSlug);
+          matchedDoctor = doctors.find(
+            (d) => toAgentSlug(d.email || d.name) === targetSlug || toAgentSlug(d.name).includes(targetSlug)
+          );
+          if (matchedDoctor) setSelectedDoctor(matchedDoctor);
+        }
+        let matchedScenario = null;
+        if (scenarioId) {
+          matchedScenario = clinicalScenarios.find((s) => s.id === scenarioId);
+          if (matchedScenario) {
+            setSelectedScenario(matchedScenario);
+            setActiveTranscript(matchedScenario.dialogue(patientName));
+          }
+        }
+        return {
+          selectedDoctor: matchedDoctor?.name || selectedDoctor?.name,
+          selectedScenario: matchedScenario?.id || selectedScenario?.id,
+        };
+      },
+    });
+  }, [registerTool, doctors, patientName, selectedDoctor?.name, selectedScenario?.id]);
 
   const handleNameChange = (newName) => {
     setPatientName(newName);
@@ -674,7 +884,8 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
   // Re-check allergy conflicts with backend safety engine
   const recheckAllergies = async (updatedRx) => {
     try {
-      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/check-allergy-conflict`, {
+      const doFetch = authFetch || fetch;
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/check-allergy-conflict`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -903,11 +1114,18 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {doctors.map((doc) => (
+                  {doctors.map((doc) => {
+                    const docSlug = toAgentSlug(doc.email || doc.name);
+                    return (
                     <button
                       key={doc.email}
                       type="button"
                       onClick={() => setSelectedDoctor(doc)}
+                      data-agent-id="consult.doctor.select"
+                      data-agent-entity-id={docSlug}
+                      data-agent-action="select-doctor"
+                      data-agent-risk="read"
+                      data-agent-label={`Select ${doc.name}`}
                       className={`text-left p-4 rounded-xl border transition ${
                         selectedDoctor?.email === doc.email
                           ? 'border-blue-500 bg-blue-500/10 text-white'
@@ -929,7 +1147,8 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       <div className="text-xs text-blue-400 font-medium">{doc.specialty}</div>
                       <div className="text-xs text-slate-400 mt-1">{doc.clinicName}</div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1006,6 +1225,11 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                           key={item.value}
                           type="button"
                           onClick={() => toggleAllergyPill(item.value)}
+                          data-agent-id="consult.allergy.toggle"
+                          data-agent-entity-id={toAgentSlug(item.value)}
+                          data-agent-action="toggle-allergy"
+                          data-agent-risk="write"
+                          data-agent-label={`Toggle allergy ${item.value}`}
                           className={`text-xs px-3 py-1.5 rounded-lg border transition ${
                             isSelected
                               ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-medium'
@@ -1029,12 +1253,20 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                           handleAddCustomAllergy();
                         }
                       }}
+                      data-agent-id="consult.allergy.input"
+                      data-agent-action="input-allergy"
+                      data-agent-risk="read"
+                      data-agent-label="Custom Drug Allergy Input"
                       placeholder="Add custom allergy (e.g. Cephalosporins, Codeine)..."
                       className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white text-xs placeholder-slate-500 focus:outline-none focus:border-amber-500"
                     />
                     <button
                       type="button"
                       onClick={handleAddCustomAllergy}
+                      data-agent-id="consult.allergy.add"
+                      data-agent-action="add-allergy"
+                      data-agent-risk="write"
+                      data-agent-label="Add Custom Allergy"
                       className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition"
                     >
                       Add Allergy
@@ -1062,6 +1294,11 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       key={sc.id}
                       type="button"
                       onClick={() => handleScenarioChange(sc)}
+                      data-agent-id="consult.scenario.select"
+                      data-agent-entity-id={toAgentSlug(sc.id)}
+                      data-agent-action="select-scenario"
+                      data-agent-risk="read"
+                      data-agent-label={sc.title}
                       className={`text-left p-3.5 rounded-xl border transition ${
                         selectedScenario.id === sc.id
                           ? 'border-purple-500/60 bg-purple-500/10 text-white'
@@ -1141,10 +1378,41 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                   <div className="text-amber-400 font-medium">{allergies || 'None'}</div>
                 </div>
 
+                {isEmergency && (
+                  <div className="mb-4 p-3.5 rounded-xl bg-rose-950/90 border border-rose-500/60 text-rose-100 text-xs space-y-2">
+                    <div className="font-bold text-rose-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      Emergency Triage Active — Standard Booking Disabled
+                    </div>
+                    <p className="text-[11px] text-rose-200/90">
+                      Red-flag symptoms were detected in AI Triage Chat. Call emergency services (108 / 112) immediately.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <a
+                        href="tel:108"
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
+                      >
+                        Call 108
+                      </a>
+                      <button
+                        type="button"
+                        onClick={clearEmergencyFlag}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px]"
+                      >
+                        Dismiss Emergency Hold
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={startCall}
-                  disabled={isCreatingRoom}
+                  disabled={isCreatingRoom || isEmergency}
+                  data-agent-id="consult.btn.start-call"
+                  data-agent-action="start-call"
+                  data-agent-risk="write"
+                  data-agent-label="Launch Live Jitsi Consultation"
                   className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
                 >
                   {isCreatingRoom ? (
@@ -1210,6 +1478,10 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                       '_blank'
                     );
                   }}
+                  data-agent-id="consult.btn.fullscreen"
+                  data-agent-action="open-fullscreen"
+                  data-agent-risk="read"
+                  data-agent-label="Open Fullscreen Studio"
                   className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 flex items-center gap-1.5 transition"
                   title="Open live call in dedicated fullscreen window"
                 >
@@ -1243,6 +1515,10 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
               <button
                 type="button"
                 onClick={endCallAndScribe}
+                data-agent-id="consult.btn.end-call"
+                data-agent-action="end-call"
+                data-agent-risk="write"
+                data-agent-label="Complete Consultation and Process AI Scribe"
                 className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs flex items-center gap-2 transition shadow-sm"
               >
                 <PhoneOff className="w-4 h-4" />
@@ -1533,6 +1809,10 @@ Doctor: Prescribing Pantoprazole 40mg OD empty stomach for 7 days, and Antacid G
                     type="button"
                     disabled={pdfGenerating}
                     onClick={handleDownloadPdf}
+                    data-agent-id="consult.btn.download-pdf"
+                    data-agent-action="download-pdf"
+                    data-agent-risk="read"
+                    data-agent-label="Download Official Prescription PDF"
                     className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs shadow-sm flex items-center gap-2 transition"
                   >
                     <Download className="w-4 h-4" />

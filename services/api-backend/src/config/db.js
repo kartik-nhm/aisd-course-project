@@ -14,6 +14,8 @@ function requireAllModels() {
   require('../models/Otp');
   require('../models/PatientDocument');
   require('../models/AuditLog');
+  require('../models/SurveillanceBaseline');
+  require('../models/InventoryMovement');
 }
 
 function patchModelWithInMemoryFallback(model) {

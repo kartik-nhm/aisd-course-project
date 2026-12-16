@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
+import { useCopilot } from '@/lib/copilot-context';
+import { useVacpEntity, useVacpState, useVacpAction } from '@/lib/vacp/VacpProvider';
 
 /* ─── Tiny markdown-to-JSX renderer for inline text ─── */
 function InlineText({ text }) {
@@ -444,6 +446,11 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
                   key={qi}
                   type="button"
                   onClick={() => onSelectPrompt && onSelectPrompt(q)}
+                  data-agent-id="chat.chip.followup"
+                  data-agent-entity-id={`followup-${qi}`}
+                  data-agent-action="select-followup"
+                  data-agent-risk="write"
+                  data-agent-label={`Follow-up prompt ${qi + 1}`}
                   className={`text-left px-2.5 py-1.5 rounded-lg border text-xs transition group flex items-center gap-1.5 ${
                     isClarificationMsg
                       ? 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-200 hover:text-white'
@@ -511,6 +518,7 @@ function TypingIndicator() {
 
 /* ─── Main Page ─── */
 export default function MultilingualChatPage() {
+  const { registerTool } = useCopilot();
   const [messages, setMessages] = useState([
     {
       id: 'm-init',
@@ -534,6 +542,7 @@ export default function MultilingualChatPage() {
   const [pincode, setPincode] = useState('560001');
   const [loading, setLoading] = useState(false);
   const [surgeAlert, setSurgeAlert] = useState(null);
+  const [isEmergencyActive, setIsEmergencyActive] = useState(false);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const sessionIdRef = useRef(null);
@@ -560,6 +569,139 @@ export default function MultilingualChatPage() {
   useEffect(() => {
     scrollToBottom();
   }, [messages, loading]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = window.sessionStorage.getItem('telehealth_emergency_active') === '1';
+      if (saved) setIsEmergencyActive(true);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const hasEmergencyMsg = messages.some((m) => Boolean(m.isEmergency));
+    if (hasEmergencyMsg) {
+      setIsEmergencyActive(true);
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem('telehealth_emergency_active', '1');
+          window.dispatchEvent(new CustomEvent('telehealth:emergency-changed', { detail: { isEmergency: true } }));
+        } catch {}
+      }
+    }
+  }, [messages]);
+
+  useVacpEntity({
+    id: 'chat.portal',
+    kind: 'portal',
+    title: 'Vernacular Clinical AI Triage Chat',
+    description: 'Multilingual symptom triage supporting English, Hinglish, and Kanglish with emergency intercept.',
+    edges: [
+      { to: 'chat.input.composer', relation: 'contains' },
+      { to: 'chat.panel.messages', relation: 'contains' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'chat.input.composer',
+    kind: 'form',
+    title: 'Symptom Message Composer',
+    description: 'Symptom text and regional pincode input.',
+    domAgentId: 'chat.input.message',
+    edges: [{ to: 'chat.panel.messages', relation: 'triggers' }],
+  });
+
+  useVacpEntity({
+    id: 'chat.panel.messages',
+    kind: 'view',
+    title: 'Clinical Triage Conversation Stream',
+    description: 'Structured clinical responses, follow-ups, and emergency 108/112 banners.',
+  });
+
+  useVacpState('chatPincode', pincode, {
+    bucket: 'params',
+    onRollback: (prevPin) => setPincode(String(prevPin || '560001')),
+  });
+  useVacpState('isEmergency', isEmergencyActive, { bucket: 'summaryMetrics' });
+  useVacpState('chatMessageCount', messages.length, { bucket: 'summaryMetrics' });
+
+  useVacpAction({
+    id: 'chat.prefill_symptom',
+    targetRef: 'chat.input.composer',
+    title: 'Prefill Symptom Query',
+    description: 'Prefill the symptom composer and optional regional pincode.',
+    risk: 'read',
+    domAgentId: 'chat.input.message',
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        symptomText: { type: 'string' },
+        pincode: { type: 'string' },
+      },
+      required: ['symptomText'],
+    },
+    handler: async ({ symptomText, pincode: nextPin } = {}) => {
+      if (typeof symptomText === 'string') setInputMessage(symptomText);
+      if (nextPin && ['560001', '560038', '560034', '560085'].includes(String(nextPin))) {
+        setPincode(String(nextPin));
+      }
+      setTimeout(() => inputRef.current?.focus(), 60);
+      return { prefilled: true, pincode: nextPin || pincode };
+    },
+  });
+
+  useVacpAction({
+    id: 'chat.submit_triage',
+    targetRef: 'chat.input.composer',
+    title: 'Submit Clinical Triage Query',
+    description: 'Submit a symptom message to the Vernacular Clinical AI triage engine.',
+    risk: 'write',
+    domAgentId: 'chat.btn.send',
+    enabled: !loading,
+    disabledReason: loading ? 'Awaiting current triage response' : null,
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string' },
+        pincode: { type: 'string' },
+      },
+      required: ['message'],
+    },
+    handler: async ({ message, pincode: nextPin } = {}) => {
+      if (nextPin && ['560001', '560038', '560034', '560085'].includes(String(nextPin))) {
+        setPincode(String(nextPin));
+      }
+      await handleSend(message);
+      return { submitted: true, pincode: nextPin || pincode };
+    },
+  });
+
+  useEffect(() => {
+    return registerTool({
+      name: 'ui_prefill_chat_symptom',
+      description: 'Prefill symptom text and optional regional pincode in the Vernacular AI Chat input.',
+      risk: 'read',
+      targetAgentId: 'chat.input.message',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          symptomText: { type: 'string' },
+          pincode: { type: 'string' },
+        },
+        required: ['symptomText'],
+      },
+      handler: async ({ symptomText, pincode: nextPin } = {}) => {
+        if (typeof symptomText === 'string') {
+          setInputMessage(symptomText);
+        }
+        if (nextPin && ['560001', '560038', '560034', '560085'].includes(String(nextPin))) {
+          setPincode(String(nextPin));
+        }
+        setTimeout(() => inputRef.current?.focus(), 60);
+        return { prefilled: true, pincode: nextPin || pincode };
+      },
+    });
+  }, [registerTool, pincode]);
 
   const samplePrompts = [
     { label: 'Fall Trauma', text: 'my stomach is paining due to a fall' },
@@ -722,6 +864,10 @@ export default function MultilingualChatPage() {
             <select
               value={pincode}
               onChange={(e) => setPincode(e.target.value)}
+              data-agent-id="chat.select.pincode"
+              data-agent-action="select-pincode"
+              data-agent-risk="read"
+              data-agent-label="Select Region Pincode"
               className="bg-transparent text-white font-mono text-xs focus:outline-none cursor-pointer"
             >
               <option value="560001">560001 · Bangalore Central</option>
@@ -790,6 +936,11 @@ export default function MultilingualChatPage() {
                     type="button"
                     onClick={() => handleSend(p.text)}
                     disabled={loading}
+                    data-agent-id="chat.chip.sample"
+                    data-agent-entity-id={`sample-${i}`}
+                    data-agent-action="select-sample-prompt"
+                    data-agent-risk="write"
+                    data-agent-label={p.label}
                     className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-white transition flex items-center gap-1.5"
                   >
                     <span className="text-[10px] text-blue-400 font-semibold">{p.label}</span>
@@ -811,12 +962,20 @@ export default function MultilingualChatPage() {
                 type="text"
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
+                data-agent-id="chat.input.message"
+                data-agent-action="input-symptom"
+                data-agent-risk="read"
+                data-agent-label="Symptom Message Input"
                 placeholder="Describe symptoms in Hindi, Kannada or English…"
                 className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition"
               />
               <button
                 type="submit"
                 disabled={loading || !inputMessage.trim()}
+                data-agent-id="chat.btn.send"
+                data-agent-action="send-message"
+                data-agent-risk="write"
+                data-agent-label="Send Symptom Message"
                 className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition flex items-center justify-center shrink-0 shadow-sm shadow-blue-600/30"
               >
                 {loading

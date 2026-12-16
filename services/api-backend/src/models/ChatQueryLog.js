@@ -8,6 +8,7 @@ const chatQueryLogSchema = new mongoose.Schema(
     detectedLanguage: { type: String, default: 'English' },
     isVernacular: { type: Boolean, default: false },
     userId: { type: String, default: 'anonymous' },
+    isSynthetic: { type: Boolean, default: false, index: true },
     createdAt: { type: Date, default: Date.now, index: true },
   },
   { timestamps: true }

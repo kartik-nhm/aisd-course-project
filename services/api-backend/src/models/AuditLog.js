@@ -8,6 +8,9 @@ const auditLogSchema = new mongoose.Schema(
     resourceType: { type: String, required: true, index: true },
     resourceId: { type: String, default: '' },
     details: { type: mongoose.Schema.Types.Mixed, default: {} },
+    agentDelegated: { type: Boolean, default: false, index: true },
+    agentTool: { type: String, default: '' },
+    agentRequestId: { type: String, default: '' },
     timestamp: { type: Date, default: Date.now, index: true },
   },
   { timestamps: true }

@@ -4,11 +4,21 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '../../../../.env') });
 dotenv.config();
 
+const DEV_JWT_SECRET = 'smart_telehealth_dev_secret_key_123';
+const DEV_AGENT_SIGNING_SECRET = 'smart_telehealth_dev_agent_secret_123';
+const DEV_SURVEILLANCE_SALT_SECRET = 'smart_telehealth_dev_surveillance_salt_123';
+
 module.exports = {
+  DEV_JWT_SECRET,
+  DEV_AGENT_SIGNING_SECRET,
+  DEV_SURVEILLANCE_SALT_SECRET,
   env: {
+    NODE_ENV: process.env.NODE_ENV || 'development',
     PORT: Number(process.env.PORT || 8080),
     MONGO_URI: process.env.MONGO_URI || 'mongodb://localhost:27017/smart_telehealth',
-    JWT_SECRET: process.env.JWT_SECRET || 'smart_telehealth_dev_secret_key_123',
+    JWT_SECRET: process.env.JWT_SECRET || DEV_JWT_SECRET,
+    AGENT_SIGNING_SECRET: process.env.AGENT_SIGNING_SECRET || DEV_AGENT_SIGNING_SECRET,
+    SURVEILLANCE_SALT_SECRET: process.env.SURVEILLANCE_SALT_SECRET || DEV_SURVEILLANCE_SALT_SECRET,
     CORS_ORIGIN: process.env.CORS_ORIGIN || '*',
     ASSEMBLYAI_API_KEY: process.env.ASSEMBLYAI_API_KEY || '',
     ASSEMBLYAI_BASE_URL: process.env.ASSEMBLYAI_BASE_URL || 'https://api.assemblyai.com/v2',

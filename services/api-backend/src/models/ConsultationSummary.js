@@ -5,6 +5,7 @@ const consultationSummarySchema = new mongoose.Schema(
     context: { type: String, default: '' },
     patient_phonenumber: { type: String, required: true, index: true },
     doctor_email_id: { type: String, required: true, index: true },
+    pincode: { type: String, default: '', index: true },
     meetingUuid: { type: String, default: '' },
     triage: {
       severity: { type: String, enum: ['Low', 'Medium', 'High', 'Critical'], default: 'Medium' },

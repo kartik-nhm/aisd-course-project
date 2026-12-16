@@ -1167,16 +1167,16 @@ function semanticFallbackMatcher(query, langKey = 'en') {
       if (doc.id === 'stomach') score -= 15.0;
     }
 
-    // Vernacular head pain boost ("tali", "thale", "tale", "sar")
-    if (normalized.anatomy.includes('head') && !normalized.isTrauma) {
+    // Vernacular head pain boost ("tali", "thale", "tale", "sar") — suppress when febrile illness co-occurs
+    if (normalized.anatomy.includes('head') && !normalized.isTrauma && !normalized.symptoms.includes('fever')) {
       if (doc.id === 'headache') score += 20.0;
     }
 
-    // Fever / febrile
+    // Fever / febrile illness takes clinical precedence over secondary headache
     if (normalized.symptoms.includes('fever')) {
-      if (doc.id === 'fever') score += 20.0;
+      if (doc.id === 'fever') score += 25.0;
       if (doc.id === 'dengue' && (lower.includes('eye') || lower.includes('platelet') || lower.includes('breakbone'))) {
-        score += 30.0;
+        score += 35.0;
       }
     }
 

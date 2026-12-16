@@ -1,5 +1,10 @@
 import './globals.css';
 import { AuthProvider } from '@/lib/auth-context';
+import { VacpProvider } from '@/lib/vacp/VacpProvider';
+import { CopilotProvider } from '@/lib/copilot-context';
+import AgentAnnotatorOverlay from '@/components/AgentAnnotatorOverlay';
+import CopilotDrawer from '@/components/CopilotDrawer';
+import VacpDebugOverlay from '@/components/VacpDebugOverlay';
 
 export const metadata = {
   title: 'Smart Telehealth Platform',
@@ -23,7 +28,16 @@ export default function RootLayout({ children }) {
           minHeight: '100vh',
         }}
       >
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <VacpProvider>
+            <CopilotProvider>
+              {children}
+              <AgentAnnotatorOverlay />
+              <CopilotDrawer />
+              <VacpDebugOverlay />
+            </CopilotProvider>
+          </VacpProvider>
+        </AuthProvider>
       </body>
     </html>
   );

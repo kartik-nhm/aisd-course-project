@@ -5,6 +5,14 @@ import Link from 'next/link';
 import Header from '@/components/Header';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { useCopilot, toAgentSlug } from '@/lib/copilot-context';
+import {
+  useVacpEntity,
+  useVacpState,
+  useVacpAction,
+  useVacpDataHandle,
+} from '@/lib/vacp/VacpProvider';
+import { inspectBackendOrLocalData } from '@/lib/vacp/schema';
 import {
   Package,
   Plus,
@@ -50,6 +58,7 @@ function formatExpiry(expiryDate) {
 
 export default function PharmacyInventoryPage() {
   const { user, demoLogin, authFetch } = useAuth();
+  const { registerTool } = useCopilot();
   const isPharmacist = Boolean(user && String(user.role || '').toLowerCase().includes('pharmacist'));
 
   const [pharmacies, setPharmacies] = useState([]);
@@ -73,6 +82,7 @@ export default function PharmacyInventoryPage() {
   });
   const [saving, setSaving] = useState(false);
   const [restockingMed, setRestockingMed] = useState(null);
+  const [deficitFilter, setDeficitFilter] = useState('ALL'); // 'ALL' | 'CRITICAL' | 'MODERATE' | 'EXPIRING_SOON'
 
   const selectedPharmacy =
     pharmacies.find((p) => p.email?.toLowerCase() === selectedEmail.toLowerCase()) ||
@@ -80,6 +90,24 @@ export default function PharmacyInventoryPage() {
     null;
 
   const inventory = Array.isArray(selectedPharmacy?.inventory) ? selectedPharmacy.inventory : [];
+  const allDeficits = Array.isArray(deficitData?.analysis?.deficits)
+    ? deficitData.analysis.deficits
+    : [];
+  const filteredDeficits = allDeficits.filter((def) => {
+    if (deficitFilter === 'ALL') return true;
+    if (deficitFilter === 'EXPIRING_SOON') {
+      return inventory.some((item) => {
+        if (!item.expiryDate) return false;
+        const diffDays = (new Date(item.expiryDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+        return (
+          diffDays <= 30 &&
+          item.medicineName?.toLowerCase().includes(String(def.medicineName || '').toLowerCase())
+        );
+      });
+    }
+    return String(def.urgency || '').toUpperCase() === deficitFilter;
+  });
+  const criticalOutOfStockCount = inventory.filter((item) => Number(item.quantity ?? 0) <= 0).length;
 
   const loadPharmacies = useCallback(async () => {
     setLoading(true);
@@ -139,6 +167,59 @@ export default function PharmacyInventoryPage() {
       loadDeficitCheck(selectedPharmacy.email);
     }
   }, [selectedPharmacy?.email, loadDeficitCheck]);
+
+  useEffect(() => {
+    return registerTool({
+      name: 'ui_prefill_restock_modal',
+      description: 'Open and prefill the Add/Update Stock Item modal for a medicine.',
+      risk: 'write',
+      targetAgentId: 'inventory.btn.add-item',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          medicineName: { type: 'string' },
+          quantity: { type: 'number' },
+          minimumRequired: { type: 'number' },
+          batchNumber: { type: 'string' },
+          expiryDate: { type: 'string' },
+        },
+        required: ['medicineName', 'quantity'],
+      },
+      handler: async ({
+        medicineName,
+        quantity = 50,
+        minimumRequired = 20,
+        batchNumber = '',
+        expiryDate = '',
+      } = {}) => {
+        const cleanName = String(medicineName || '').trim();
+        const existing = inventory.find(
+          (item) => item.medicineName?.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (existing) {
+          setEditingMedicine(existing.medicineName);
+          setForm({
+            medicineName: existing.medicineName,
+            quantity: String(Number(existing.quantity || 0) + Number(quantity || 0)),
+            minimumRequired: String(existing.minimumRequired ?? minimumRequired),
+            batchNumber: batchNumber || existing.batchNumber || '',
+            expiryDate: expiryDate || (formatExpiry(existing.expiryDate) === '—' ? '' : formatExpiry(existing.expiryDate)),
+          });
+        } else {
+          setEditingMedicine(null);
+          setForm({
+            medicineName: cleanName,
+            quantity: String(quantity ?? 50),
+            minimumRequired: String(minimumRequired ?? 20),
+            batchNumber: batchNumber || `BATCH-${Date.now().toString().slice(-4)}`,
+            expiryDate: expiryDate || '',
+          });
+        }
+        setModalOpen(true);
+        return { opened: true, mode: existing ? 'edit' : 'add', medicineName: cleanName };
+      },
+    });
+  }, [registerTool, inventory]);
 
   const handleDemoPharmacistLogin = async () => {
     setActionError('');
@@ -314,6 +395,255 @@ export default function PharmacyInventoryPage() {
     }
   };
 
+  // VACP Entities, State, Data Handle & Semantic Actions
+  useVacpEntity({
+    id: 'inventory.portal',
+    kind: 'portal',
+    title: 'Pharmacy Shelf Inventory & Deficit Control',
+    description: 'Manage shelf stock levels, batch expiry dates, and surge-driven medicine restocking.',
+    edges: [
+      { to: 'inventory.select.store', relation: 'contains' },
+      { to: 'inventory.table.stock', relation: 'contains' },
+      { to: 'inventory.panel.deficit', relation: 'contains' },
+      { to: 'inventory.modal.restock', relation: 'contains' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'inventory.select.store',
+    kind: 'control',
+    title: 'Pharmacy Store Selector',
+    description: 'Select active pharmacy store to inspect shelf stock and regional surge deficits.',
+    domAgentId: 'inventory.select.pharmacy',
+    edges: [
+      { to: 'inventory.table.stock', relation: 'filters' },
+      { to: 'inventory.panel.deficit', relation: 'filters' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'inventory.panel.deficit',
+    kind: 'view',
+    title: 'Live Surge Deficit Check Panel',
+    description: 'Essential medicines falling below surge-adjusted minimum thresholds.',
+    domAgentId: 'inventory.btn.restock',
+    edges: [{ to: 'inventory.modal.restock', relation: 'triggers' }],
+  });
+
+  useVacpEntity({
+    id: 'inventory.table.stock',
+    kind: 'table',
+    title: 'Current Shelf Inventory Table',
+    description: 'Store shelf inventory batches, quantities, and expiry status.',
+    dataHandleId: 'pharmacy_inventory_ds',
+  });
+
+  useVacpEntity({
+    id: 'inventory.modal.restock',
+    kind: 'form',
+    title: 'Add / Update Stock Modal',
+    description: 'Form modal for adding or updating shelf medicine stock.',
+    domAgentId: 'inventory.modal.submit',
+  });
+
+  useVacpState('selectedPharmacySlug', selectedPharmacy ? toAgentSlug(selectedPharmacy.email || selectedPharmacy.name) : '', {
+    bucket: 'selections',
+    onRollback: (prevSlug) => {
+      const match = pharmacies.find(
+        (p) => toAgentSlug(p.email || p.name) === String(prevSlug || '')
+      );
+      if (match?.email) setSelectedEmail(match.email);
+    },
+  });
+  useVacpState('deficitFilter', deficitFilter, {
+    bucket: 'params',
+    onRollback: (prevVal) => setDeficitFilter(String(prevVal || 'ALL')),
+  });
+  useVacpState('activeDeficitCount', allDeficits.length, { bucket: 'summaryMetrics' });
+  useVacpState('criticalOutOfStockCount', criticalOutOfStockCount, { bucket: 'summaryMetrics' });
+
+  const inventorySchema = {
+    dataHandleId: 'pharmacy_inventory_ds',
+    description: 'Store medicine inventory queryable by medicineName, quantity, minimumRequired, expiryDate, isExpired, and deficitUrgency.',
+    piiPolicy: 'no_pii',
+    fields: [
+      { name: 'medicineName', type: 'string' },
+      { name: 'quantity', type: 'number' },
+      { name: 'minimumRequired', type: 'number' },
+      { name: 'batchNumber', type: 'string' },
+      { name: 'expiryDate', type: 'string' },
+      { name: 'isExpired', type: 'boolean' },
+      { name: 'deficitUrgency', type: 'string' },
+    ],
+  };
+
+  useVacpDataHandle('pharmacy_inventory_ds', {
+    schema: inventorySchema,
+    queryFn: (query) => {
+      const nowMs = Date.now();
+      const rows = inventory.map((item) => {
+        const deficitMatch = allDeficits.find(
+          (d) =>
+            d.medicineName?.toLowerCase().includes(String(item.medicineName || '').toLowerCase()) ||
+            String(item.medicineName || '').toLowerCase().includes(String(d.medicineName || '').toLowerCase())
+        );
+        const expiryMs = item.expiryDate ? new Date(item.expiryDate).getTime() : null;
+        return {
+          medicineName: item.medicineName,
+          quantity: Number(item.quantity ?? 0),
+          minimumRequired: Number(item.minimumRequired ?? 20),
+          batchNumber: item.batchNumber || '',
+          expiryDate: formatExpiry(item.expiryDate),
+          isExpired: Boolean(expiryMs && !Number.isNaN(expiryMs) && expiryMs < nowMs),
+          deficitUrgency: deficitMatch?.urgency || (Number(item.quantity ?? 0) < Number(item.minimumRequired ?? 20) ? 'MODERATE' : 'SUFFICIENT'),
+        };
+      });
+      return inspectBackendOrLocalData({
+        backendBaseUrl: BACKEND_BASE_URL,
+        authFetch,
+        query: { ...query, pharmacySlug: selectedPharmacy ? toAgentSlug(selectedPharmacy.email || selectedPharmacy.name) : undefined },
+        localRows: rows,
+        schema: inventorySchema,
+      });
+    },
+  });
+
+  useVacpAction({
+    id: 'inventory.filter_deficits',
+    targetRef: 'inventory.panel.deficit',
+    title: 'Filter Surge Deficits',
+    description: 'Filter the surge deficit panel by urgency (ALL, CRITICAL, MODERATE, EXPIRING_SOON).',
+    risk: 'read',
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        urgency: { type: 'string', enum: ['ALL', 'CRITICAL', 'MODERATE', 'EXPIRING_SOON'] },
+      },
+      required: ['urgency'],
+    },
+    handler: async ({ urgency = 'ALL' }) => {
+      setDeficitFilter(urgency);
+      return { deficitFilter: urgency };
+    },
+  });
+
+  useVacpAction({
+    id: 'inventory.prefill_restock',
+    targetRef: 'inventory.modal.restock',
+    title: 'Prefill Restock Modal',
+    description: 'Open and prefill the Add/Update Stock modal with deficit-calculated restock quantity.',
+    risk: 'read',
+    domAgentId: 'inventory.btn.add-item',
+    enabled: Boolean(selectedPharmacy),
+    disabledReason: !selectedPharmacy ? 'No pharmacy store selected' : null,
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        medicineName: { type: 'string' },
+        quantity: { type: 'number' },
+        minimumRequired: { type: 'number' },
+        batchNumber: { type: 'string' },
+      },
+      required: ['medicineName'],
+    },
+    handler: async ({ medicineName, quantity, minimumRequired = 20, batchNumber = '' }) => {
+      const cleanName = String(medicineName || '').trim();
+      const deficitMatch = allDeficits.find(
+        (d) => d.medicineName?.toLowerCase() === cleanName.toLowerCase()
+      );
+      const suggestedDelta = Number(quantity ?? deficitMatch?.suggestedRestockQuantity ?? 50);
+      const existing = inventory.find(
+        (item) => item.medicineName?.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (existing) {
+        setEditingMedicine(existing.medicineName);
+        setForm({
+          medicineName: existing.medicineName,
+          quantity: String(Number(existing.quantity || 0) + suggestedDelta),
+          minimumRequired: String(existing.minimumRequired ?? minimumRequired),
+          batchNumber: batchNumber || existing.batchNumber || '',
+          expiryDate: formatExpiry(existing.expiryDate) === '—' ? '' : formatExpiry(existing.expiryDate),
+        });
+      } else {
+        setEditingMedicine(null);
+        setForm({
+          medicineName: cleanName,
+          quantity: String(suggestedDelta),
+          minimumRequired: String(minimumRequired),
+          batchNumber: batchNumber || `SURGE-${Date.now().toString().slice(-4)}`,
+          expiryDate: '',
+        });
+      }
+      setModalOpen(true);
+      return { opened: true, mode: existing ? 'edit' : 'add', medicineName: cleanName, targetQuantity: existing ? Number(existing.quantity || 0) + suggestedDelta : suggestedDelta };
+    },
+  });
+
+  useVacpAction({
+    id: 'inventory.commit_restock',
+    targetRef: 'inventory.modal.restock',
+    title: 'Commit Shelf Stock Restock',
+    description: 'Persist a shelf inventory addition or restock delta to the backend store.',
+    risk: 'write',
+    idempotent: true,
+    domAgentId: 'inventory.modal.submit',
+    enabled: Boolean(selectedPharmacy?.email),
+    disabledReason: !selectedPharmacy?.email ? 'Select a pharmacy store before committing stock' : null,
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        medicineName: { type: 'string' },
+        deltaQuantity: { type: 'number' },
+        quantity: { type: 'number' },
+        minimumRequired: { type: 'number' },
+        batchNumber: { type: 'string' },
+      },
+      required: ['medicineName'],
+    },
+    handler: async ({ medicineName, deltaQuantity, quantity, minimumRequired = 20, batchNumber = '' }) => {
+      const targetEmail = selectedPharmacy?.email;
+      const cleanName = String(medicineName || '').trim();
+      const existing = inventory.find(
+        (item) =>
+          item.medicineName?.toLowerCase() === cleanName.toLowerCase() ||
+          item.medicineName?.toLowerCase().includes(cleanName.toLowerCase())
+      );
+      const delta = Number(deltaQuantity ?? 50);
+      const finalQty =
+        typeof quantity === 'number'
+          ? quantity
+          : existing
+          ? Number(existing.quantity || 0) + delta
+          : delta;
+
+      const url = existing
+        ? `${BACKEND_BASE_URL}/api/pharmacy/inventory/items/${encodeURIComponent(existing.medicineName)}`
+        : `${BACKEND_BASE_URL}/api/pharmacy/inventory/items`;
+      const method = existing ? 'PATCH' : 'POST';
+
+      const res = await authFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: targetEmail,
+          medicineName: existing ? existing.medicineName : cleanName,
+          quantity: finalQty,
+          minimumRequired: Number(existing?.minimumRequired ?? minimumRequired),
+          batchNumber: batchNumber || existing?.batchNumber || `SURGE-${Date.now().toString().slice(-4)}`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || data?.message || `Stock commit failed (HTTP ${res.status})`);
+      }
+      setModalOpen(false);
+      setActionNotice(`Committed stock for ${existing ? existing.medicineName : cleanName} (qty: ${finalQty}).`);
+      await loadPharmacies();
+      await loadDeficitCheck(targetEmail);
+      return { ok: true, medicineName: existing ? existing.medicineName : cleanName, quantity: finalQty };
+    },
+  });
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       <Header />
@@ -362,6 +692,10 @@ export default function PharmacyInventoryPage() {
               <select
                 value={selectedPharmacy?.email || ''}
                 onChange={(e) => setSelectedEmail(e.target.value)}
+                data-agent-id="inventory.select.pharmacy"
+                data-agent-action="select-pharmacy"
+                data-agent-risk="read"
+                data-agent-label="Select Pharmacy Store"
                 className="bg-transparent text-xs font-semibold text-white focus:outline-none"
                 aria-label="Select Pharmacy Store"
               >
@@ -380,6 +714,10 @@ export default function PharmacyInventoryPage() {
                 loadPharmacies();
                 if (selectedPharmacy?.email) loadDeficitCheck(selectedPharmacy.email);
               }}
+              data-agent-id="inventory.btn.refresh"
+              data-agent-action="refresh-inventory"
+              data-agent-risk="read"
+              data-agent-label="Refresh Inventory"
               className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
               title="Refresh Inventory"
             >
@@ -390,6 +728,10 @@ export default function PharmacyInventoryPage() {
               type="button"
               onClick={openAddModal}
               disabled={!selectedPharmacy}
+              data-agent-id="inventory.btn.add-item"
+              data-agent-action="open-add-medicine"
+              data-agent-risk="write"
+              data-agent-label="Add Stock Item"
               className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg shadow-blue-600/20 transition disabled:opacity-50"
             >
               <Plus className="w-4 h-4" />
@@ -473,8 +815,9 @@ export default function PharmacyInventoryPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {inventory.map((item) => {
+                    {inventory.map((item, itemIdx) => {
                       const badge = getStockBadge(item);
+                      const itemEntityId = `${itemIdx}-${toAgentSlug(item.medicineName)}`;
                       return (
                         <tr key={item.medicineName} className="hover:bg-slate-800/30">
                           <td className="p-3.5 font-semibold text-white">{item.medicineName}</td>
@@ -494,6 +837,11 @@ export default function PharmacyInventoryPage() {
                               <button
                                 type="button"
                                 onClick={() => openEditModal(item)}
+                                data-agent-id="inventory.btn.edit"
+                                data-agent-entity-id={itemEntityId}
+                                data-agent-action="edit-stock"
+                                data-agent-risk="write"
+                                data-agent-label={`Edit ${item.medicineName}`}
                                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
                                 title="Edit Stock"
                               >
@@ -502,6 +850,11 @@ export default function PharmacyInventoryPage() {
                               <button
                                 type="button"
                                 onClick={() => handleDeleteItem(item.medicineName)}
+                                data-agent-id="inventory.btn.delete"
+                                data-agent-entity-id={itemEntityId}
+                                data-agent-action="delete-stock"
+                                data-agent-risk="write"
+                                data-agent-label={`Remove ${item.medicineName}`}
                                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-400 transition"
                                 title="Remove Stock"
                               >
@@ -547,12 +900,35 @@ export default function PharmacyInventoryPage() {
                   </span>
                 </div>
 
-                {deficitData.analysis?.deficits?.length > 0 ? (
+                {allDeficits.length > 0 ? (
                   <div className="space-y-2.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-400">
-                      Action Required ({deficitData.analysis.deficits.length} deficits)
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-400">
+                        Action Required ({filteredDeficits.length}/{allDeficits.length})
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {['ALL', 'CRITICAL', 'MODERATE'].map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => setDeficitFilter(lvl)}
+                            data-agent-id="inventory.btn.filter-deficit"
+                            data-agent-entity-id={lvl.toLowerCase()}
+                            data-agent-action="filter-deficits"
+                            data-agent-risk="read"
+                            data-agent-label={`Filter deficits ${lvl}`}
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono border transition ${
+                              deficitFilter === lvl
+                                ? 'bg-blue-600 border-blue-500 text-white'
+                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {lvl}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    {deficitData.analysis.deficits.map((def) => (
+                    {filteredDeficits.map((def, defIdx) => (
                       <div
                         key={def.medicineName}
                         className="p-3.5 rounded-xl bg-slate-950 border border-rose-500/30 space-y-2"
@@ -579,6 +955,11 @@ export default function PharmacyInventoryPage() {
                           type="button"
                           disabled={restockingMed === def.medicineName}
                           onClick={() => handleRestockDeficit(def)}
+                          data-agent-id="inventory.btn.restock"
+                          data-agent-entity-id={`${defIdx}-${toAgentSlug(def.medicineName)}`}
+                          data-agent-action="restock-deficit"
+                          data-agent-risk="write"
+                          data-agent-label={`Restock ${def.medicineName}`}
                           className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-50"
                         >
                           {restockingMed === def.medicineName ? 'Restocking...' : 'Restock Deficit'}
@@ -704,6 +1085,10 @@ export default function PharmacyInventoryPage() {
                 <button
                   type="submit"
                   disabled={saving}
+                  data-agent-id="inventory.modal.submit"
+                  data-agent-action="submit-stock-modal"
+                  data-agent-risk="write"
+                  data-agent-label={editingMedicine ? 'Update Stock' : 'Add Stock'}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-50"
                 >
                   {saving ? 'Saving...' : editingMedicine ? 'Update Stock' : 'Add Stock'}

@@ -12,6 +12,7 @@
 
 let WebSocketServer = null;
 let jwt = null;
+const crypto = require('crypto');
 const { createConsultationRoom } = require('./callSessionManager');
 
 try {
@@ -38,6 +39,10 @@ const STOMP_DESTINATIONS = {
   QUEUE_DOCTOR_CALL_DETAILS_LEGACY: '/user/queue/videocall-details',
   QUEUE_CALL_RESPONSE: '/user/queue/consultation/call-response',
   TOPIC_DOCTOR_AVAILABILITY: '/topic/doctors/availability',
+  QUEUE_VACP_RPC: '/user/queue/vacp/rpc',
+  QUEUE_VACP_RPC_RESPONSE: '/user/queue/vacp/rpc-response',
+  APP_VACP_RPC: '/app/vacp/rpc',
+  APP_VACP_RPC_RESPONSE: '/app/vacp/rpc-response',
 };
 
 function normalizePrincipalRole(rawRole) {
@@ -87,6 +92,7 @@ class TelehealthStompBroker {
     this.jwtSecret = jwtSecret;
     this.clients = new Set();
     this.wss = null;
+    this.pendingVacpRpcs = new Map();
 
     if (httpServer) {
       this.init();
@@ -168,6 +174,7 @@ class TelehealthStompBroker {
           email: payload.email,
           phone: payload.phone,
           name: payload.name || '',
+          sessionId: String(headers.sessionId || headers['x-session-id'] || payload.sessionId || '').trim(),
         };
 
         sendFrame(socket, 'CONNECTED', {
@@ -217,6 +224,10 @@ class TelehealthStompBroker {
         this.routeCallResponse(socket, body, 'REJECTED');
       } else if (destination === STOMP_DESTINATIONS.APP_CALL_CANCEL) {
         this.routeCallResponse(socket, body, 'CANCELLED');
+      } else if (destination === STOMP_DESTINATIONS.APP_VACP_RPC_RESPONSE) {
+        this.handleVacpRpcResponse(socket, body);
+      } else if (destination === STOMP_DESTINATIONS.APP_VACP_RPC) {
+        this.handleVacpRpcRequest(socket, body);
       }
       return;
     }
@@ -413,6 +424,182 @@ class TelehealthStompBroker {
 
   broadcast(topic, payload) {
     return this.broadcastToTopic(topic, payload);
+  }
+
+  _matchesVacpTarget(socket, targetUser) {
+    if (!socket?.principal || !targetUser) return false;
+    const p = socket.principal;
+    const pEmail = String(p.email || '').toLowerCase().trim();
+    const pSub = String(p.subject || '').toLowerCase().trim();
+    const pPhone = String(p.phone || '').toLowerCase().trim();
+    const pSession = String(p.sessionId || '').toLowerCase().trim();
+
+    if (typeof targetUser === 'string') {
+      const needle = targetUser.toLowerCase().trim();
+      if (!needle) return false;
+      return pEmail === needle || pSub === needle || pPhone === needle || (Boolean(pSession) && pSession === needle);
+    }
+
+    if (typeof targetUser === 'object') {
+      if (targetUser.role && p.role !== normalizePrincipalRole(targetUser.role)) {
+        return false;
+      }
+      let checked = false;
+      if (targetUser.sessionId) {
+        checked = true;
+        if (pSession !== String(targetUser.sessionId).toLowerCase().trim()) return false;
+      }
+      if (targetUser.email) {
+        checked = true;
+        const targetEmail = String(targetUser.email).toLowerCase().trim();
+        if (pEmail !== targetEmail && pSub !== targetEmail) return false;
+      }
+      if (targetUser.subject) {
+        checked = true;
+        if (pSub !== String(targetUser.subject).toLowerCase().trim()) return false;
+      }
+      if (targetUser.phone) {
+        checked = true;
+        const targetPhone = String(targetUser.phone).toLowerCase().trim();
+        if (pPhone !== targetPhone && pSub !== targetPhone) return false;
+      }
+      return checked;
+    }
+
+    return false;
+  }
+
+  hasVacpSubscriber(targetUser) {
+    for (const socket of this.clients) {
+      if (socket.readyState !== 1 || !socket.principal) continue;
+      if (!this._matchesVacpTarget(socket, targetUser)) continue;
+      for (const sub of socket.subscriptions.values()) {
+        if (sub.destination === STOMP_DESTINATIONS.QUEUE_VACP_RPC) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Sends a session-scoped VACP RPC request to an authenticated browser client subscribed
+   * to /user/queue/vacp/rpc and awaits the matching correlationId reply on /app/vacp/rpc-response.
+   */
+  requestVacpRpc({ targetUser, payload = {}, timeoutMs = 4000 } = {}) {
+    if (!targetUser) {
+      const err = new Error('targetUser is required for VACP RPC');
+      err.code = 'INVALID_TARGET_USER';
+      return Promise.reject(err);
+    }
+
+    const correlationId = String(payload?.correlationId || crypto.randomUUID()).trim();
+    const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 4000;
+    const matcher = (socket) => this._matchesVacpTarget(socket, targetUser);
+
+    const envelope = {
+      correlationId,
+      method: String(payload?.method || ''),
+      params: payload?.params !== undefined ? payload.params : {},
+      ...(payload?.sessionId ? { sessionId: String(payload.sessionId) } : {}),
+      timestamp: new Date().toISOString(),
+    };
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingVacpRpcs.delete(correlationId);
+        const err = new Error(`VACP RPC timed out after ${effectiveTimeout}ms (correlationId: ${correlationId})`);
+        err.code = 'VACP_RPC_TIMEOUT';
+        reject(err);
+      }, effectiveTimeout);
+
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+
+      this.pendingVacpRpcs.set(correlationId, { resolve, reject, timer, matcher });
+
+      const delivered = this._deliverToQueue(matcher, [STOMP_DESTINATIONS.QUEUE_VACP_RPC], envelope);
+      if (delivered === 0) {
+        clearTimeout(timer);
+        this.pendingVacpRpcs.delete(correlationId);
+        const err = new Error('No active VACP RPC subscriber for target user');
+        err.code = 'NO_ACTIVE_SESSION';
+        reject(err);
+      }
+    });
+  }
+
+  handleVacpRpcResponse(sourceSocket, body) {
+    let payload;
+    try {
+      payload = JSON.parse(body || '{}');
+    } catch (_e) {
+      return false;
+    }
+
+    const correlationId = String(payload?.correlationId || '').trim();
+    if (!correlationId) return false;
+
+    const pending = this.pendingVacpRpcs.get(correlationId);
+    if (!pending) return false;
+
+    // Ensure the replying socket matches the intended target principal
+    if (!pending.matcher(sourceSocket)) {
+      return false;
+    }
+
+    clearTimeout(pending.timer);
+    this.pendingVacpRpcs.delete(correlationId);
+    pending.resolve(payload);
+    return true;
+  }
+
+  async handleVacpRpcRequest(sourceSocket, body) {
+    let payload;
+    try {
+      payload = JSON.parse(body || '{}');
+    } catch (_e) {
+      return;
+    }
+
+    const correlationId = String(payload?.correlationId || crypto.randomUUID()).trim();
+    const isAdmin = sourceSocket.principal?.role === 'admin';
+    const ownTarget =
+      sourceSocket.principal?.email || sourceSocket.principal?.phone || sourceSocket.principal?.subject;
+    const effectiveTarget = isAdmin && payload?.targetUser ? payload.targetUser : ownTarget;
+
+    try {
+      const response = await this.requestVacpRpc({
+        targetUser: effectiveTarget,
+        payload: {
+          correlationId,
+          method: payload?.method || '',
+          params: payload?.params ?? {},
+          sessionId: payload?.sessionId,
+        },
+        timeoutMs: payload?.timeoutMs || 4000,
+      });
+
+      this._deliverToQueue(
+        (socket) => socket === sourceSocket,
+        [STOMP_DESTINATIONS.QUEUE_VACP_RPC_RESPONSE],
+        response
+      );
+    } catch (err) {
+      this._deliverToQueue(
+        (socket) => socket === sourceSocket,
+        [STOMP_DESTINATIONS.QUEUE_VACP_RPC_RESPONSE],
+        {
+          correlationId,
+          ok: false,
+          error: {
+            code: err.code || 'VACP_RPC_ERROR',
+            message: err.message || 'VACP RPC request failed',
+          },
+        }
+      );
+    }
   }
 }
 

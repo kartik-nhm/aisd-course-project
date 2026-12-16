@@ -31,6 +31,14 @@ import {
   WEBSOCKET_URL,
 } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { useCopilot, toAgentSlug } from '@/lib/copilot-context';
+import {
+  useVacpEntity,
+  useVacpState,
+  useVacpAction,
+  useVacpDataHandle,
+} from '@/lib/vacp/VacpProvider';
+import { inspectBackendOrLocalData } from '@/lib/vacp/schema';
 import {
   checkScheduleXDrug,
   validatePrescriptionItem,
@@ -149,6 +157,7 @@ function normalizeRxValidation(item) {
 
 export default function DoctorQueuePage() {
   const { user, token, authFetch } = useAuth() || {};
+  const { registerTool } = useCopilot();
 
   const [isOnline, setIsOnline] = useState(true);
   const [doctorEmail, setDoctorEmail] = useState('dr.priya@telehealth.org');
@@ -279,7 +288,8 @@ export default function DoctorQueuePage() {
 
     let cancelled = false;
     setIsCheckingAllergies(true);
-    fetch(`${BACKEND_BASE_URL}/api/consultation/check-allergy-conflict`, {
+    const doFetch = authFetch || fetch;
+    doFetch(`${BACKEND_BASE_URL}/api/consultation/check-allergy-conflict`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -468,7 +478,8 @@ export default function DoctorQueuePage() {
     hasEndedRef.current = false;
     setIsConnectingCall(true);
     try {
-      const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/room/create`, {
+      const doFetch = authFetch || fetch;
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/room/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -761,6 +772,11 @@ export default function DoctorQueuePage() {
     [rxRowValidations]
   );
 
+  const scheduleXBlockedCount = useMemo(
+    () => rxRowValidations.filter((v) => v.isScheduleX).length,
+    [rxRowValidations]
+  );
+
   const isPrescriptionBlocked =
     hasBlankOrInvalidRx ||
     hasScheduleXDrug ||
@@ -879,6 +895,370 @@ export default function DoctorQueuePage() {
     }
   };
 
+  useEffect(() => {
+    const unregisterSelect = registerTool({
+      name: 'ui_select_queue_patient',
+      description: 'Switch the active patient in the Doctor Hub waiting queue by queue ID or zero-based index.',
+      risk: 'read',
+      targetAgentId: 'doctor.queue.select',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          patientId: { type: 'string' },
+          index: { type: 'number' },
+        },
+      },
+      handler: async ({ patientId, index } = {}) => {
+        let target = null;
+        if (patientId) {
+          target = queue.find((q) => q.id === patientId || toAgentSlug(q.id) === toAgentSlug(patientId));
+        }
+        if (!target && typeof index === 'number' && queue[index]) {
+          target = queue[index];
+        }
+        if (!target) {
+          target = queue.find((q) => q.id !== activePatient?.id) || queue[0];
+        }
+        if (target) {
+          handleSelectPatient(target);
+          return { selectedPatientId: target.id, complaint: target.complaint };
+        }
+        return { selectedPatientId: null };
+      },
+    });
+
+    const unregisterDraftRx = registerTool({
+      name: 'ui_draft_prescription_rows',
+      description: 'Draft or append medication rows in the Prescription Composer (requires physician review before signing).',
+      risk: 'write',
+      targetAgentId: 'doctor.tab.rx',
+      parametersSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['append', 'replace'] },
+          rows: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                medicine: { type: 'string' },
+                dosage: { type: 'string' },
+                frequency: { type: 'string' },
+                duration: { type: 'string' },
+                instructions: { type: 'string' },
+              },
+            },
+          },
+        },
+        required: ['rows'],
+      },
+      handler: async ({ rows = [], mode = 'append' } = {}) => {
+        const sanitizedRows = (Array.isArray(rows) ? rows : [])
+          .filter((r) => r && String(r.medicine || '').trim())
+          .map((r) => ({
+            medicine: String(r.medicine).trim(),
+            dosage: String(r.dosage || '500mg').trim(),
+            frequency: matchStandardFrequency(r.frequency || 'OD (Once daily)', freqOptions),
+            duration: String(r.duration || '5 days').trim(),
+            instructions: String(r.instructions || 'After meals').trim(),
+          }));
+
+        setActiveTab('rx');
+        setRxError(null);
+        setPrescriptionIssued(false);
+        setClinicalData((prev) => ({
+          ...prev,
+          prescription:
+            mode === 'replace'
+              ? sanitizedRows
+              : [...(prev.prescription || []), ...sanitizedRows],
+        }));
+        return { draftedCount: sanitizedRows.length, mode };
+      },
+    });
+
+    const unregisterSignGuide = registerTool({
+      name: 'ui_sign_prescription_guidance',
+      description: 'Highlight the Sign & Issue Prescription (PDF) button for direct physician review and click.',
+      risk: 'clinical-sign',
+      targetAgentId: 'doctor.btn.sign-rx',
+      parametersSchema: { type: 'object', properties: {} },
+      handler: async () => {
+        setActiveTab('rx');
+        return { requiresPhysicianClick: true };
+      },
+    });
+
+    return () => {
+      unregisterSelect();
+      unregisterDraftRx();
+      unregisterSignGuide();
+    };
+  }, [registerTool, queue, activePatient?.id, freqOptions]);
+
+  // VACP Entities, State, Data Handles & Semantic Actions
+  useVacpEntity({
+    id: 'doctor.portal',
+    kind: 'portal',
+    title: 'Doctor Consultation Hub & AI Scribe',
+    description: 'Manage live patient queue, ambient clinical scribing, safety validation, and prescription signing.',
+    edges: [
+      { to: 'doctor.toggle.availability', relation: 'contains' },
+      { to: 'doctor.table.queue', relation: 'contains' },
+      { to: 'doctor.panel.ehr-summary', relation: 'contains' },
+      { to: 'doctor.table.rx-draft', relation: 'contains' },
+      { to: 'doctor.banner.rx-safety', relation: 'contains' },
+      { to: 'doctor.btn.sign-rx', relation: 'contains' },
+    ],
+  });
+
+  useVacpEntity({
+    id: 'doctor.toggle.availability',
+    kind: 'control',
+    title: 'Doctor Availability Toggle',
+    description: 'Toggle STOMP online availability for incoming teleconsultations.',
+    domAgentId: 'doctor.btn.toggle-availability',
+  });
+
+  useVacpEntity({
+    id: 'doctor.table.queue',
+    kind: 'table',
+    title: 'Live Patient Queue',
+    description: 'Waiting patients ordered by urgency and live STOMP calls.',
+    dataHandleId: 'doctor_queue_ds',
+    domAgentId: 'doctor.queue.select',
+    edges: [{ to: 'doctor.panel.ehr-summary', relation: 'filters' }],
+  });
+
+  useVacpEntity({
+    id: 'doctor.panel.ehr-summary',
+    kind: 'view',
+    title: 'Patient EHR & Allergy Record',
+    description: 'Active patient allergy alerts and vital baseline summary.',
+    dataHandleId: 'patient_ehr_ds',
+  });
+
+  useVacpEntity({
+    id: 'doctor.table.rx-draft',
+    kind: 'table',
+    title: 'Prescription Draft Composer',
+    description: 'Editable medication rows with Schedule X and allergy cross-validation.',
+    domAgentId: 'doctor.rx.add',
+    edges: [{ to: 'doctor.banner.rx-safety', relation: 'validates' }],
+  });
+
+  useVacpEntity({
+    id: 'doctor.banner.rx-safety',
+    kind: 'view',
+    title: 'Prescription Safety & Allergy Banner',
+    description: 'Real-time drug-allergy conflict and Schedule X teleconsultation compliance status.',
+  });
+
+  useVacpEntity({
+    id: 'doctor.btn.sign-rx',
+    kind: 'control',
+    title: 'Sign & Issue Prescription (PDF)',
+    description: 'Clinical signing control; strictly requires direct physician review and click.',
+    domAgentId: 'doctor.btn.sign-rx',
+  });
+
+  useVacpState('isAvailable', isOnline, { bucket: 'params' });
+  useVacpState(
+    'selectedQueueId',
+    String(activePatient?.id || '').startsWith('live-') ? 'live-active' : activePatient?.id || '',
+    {
+      bucket: 'selections',
+      onRollback: (prevQueueId) => {
+        const match = queue.find((q) => q.id === prevQueueId);
+        if (match) handleSelectPatient(match);
+      },
+    }
+  );
+  useVacpState('rxDraftRowCount', (clinicalData.prescription || []).length, { bucket: 'summaryMetrics' });
+  useVacpState('hasAllergyConflict', Boolean(allergyAnalysis.hasConflict), { bucket: 'summaryMetrics' });
+  useVacpState('scheduleXBlockedCount', scheduleXBlockedCount, { bucket: 'summaryMetrics' });
+  useVacpState('isSigned', Boolean(prescriptionIssued), { bucket: 'summaryMetrics' });
+
+  const doctorQueueSchema = {
+    dataHandleId: 'doctor_queue_ds',
+    description: 'Pseudonymized waiting consultation queue (triage, waitTime, complaint, allergies).',
+    piiPolicy: 'pseudonymized_queue_ref',
+    fields: [
+      { name: 'queueId', type: 'string' },
+      { name: 'triage', type: 'string' },
+      { name: 'waitTime', type: 'string' },
+      { name: 'complaint', type: 'string' },
+      { name: 'allergies', type: 'string' },
+    ],
+  };
+
+  useVacpDataHandle('doctor_queue_ds', {
+    schema: doctorQueueSchema,
+    queryFn: (query) =>
+      inspectBackendOrLocalData({
+        backendBaseUrl: BACKEND_BASE_URL,
+        authFetch,
+        query,
+        localRows: queue.map((q, idx) => ({
+          queueId: String(q.id || '').startsWith('live-') ? `live-${idx}` : q.id,
+          triage: q.triage || 'Medium',
+          waitTime: q.waitTime || '—',
+          complaint: q.complaint || '',
+          allergies: q.allergies || 'None',
+          bloodType: q.bloodType || 'N/A',
+        })),
+        schema: doctorQueueSchema,
+      }),
+  });
+
+  const patientEhrSchema = {
+    dataHandleId: 'patient_ehr_ds',
+    description: 'Scoped clinical summary for the active patient (allergies, vitals, diagnosis, symptoms).',
+    piiPolicy: 'rbac_scoped_clinical_summary',
+    fields: [
+      { name: 'queueId', type: 'string' },
+      { name: 'allergies', type: 'string' },
+      { name: 'triageSeverity', type: 'string' },
+      { name: 'diagnosis', type: 'string' },
+      { name: 'prescriptionCount', type: 'number' },
+    ],
+  };
+
+  useVacpDataHandle('patient_ehr_ds', {
+    schema: patientEhrSchema,
+    queryFn: (query) =>
+      inspectBackendOrLocalData({
+        backendBaseUrl: BACKEND_BASE_URL,
+        authFetch,
+        query,
+        localRows: activePatient
+          ? [
+              {
+                queueId: String(activePatient.id || '').startsWith('live-') ? 'live-active' : activePatient.id,
+                allergies: activePatient.allergies || 'None',
+                triageSeverity: triage?.severity || activePatient.triage || 'Medium',
+                diagnosis: (clinicalData.diagnosis || []).join(', '),
+                symptoms: (clinicalData.symptoms || []).join(', '),
+                bloodPressure: clinicalData.vitals?.bloodPressure || '',
+                temperature: clinicalData.vitals?.temperature || '',
+                prescriptionCount: (clinicalData.prescription || []).length,
+              },
+            ]
+          : [],
+        schema: patientEhrSchema,
+      }),
+  });
+
+  useVacpAction({
+    id: 'doctor.select_patient',
+    targetRef: 'doctor.table.queue',
+    title: 'Select Queue Patient',
+    description: 'Select a patient from the waiting consultation queue by queueId or index.',
+    risk: 'read',
+    domAgentId: 'doctor.queue.select',
+    enabled: queue.length > 0,
+    disabledReason: queue.length === 0 ? 'Waiting queue is empty' : null,
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        queueId: { type: 'string' },
+        index: { type: 'number' },
+      },
+    },
+    handler: async ({ queueId, index } = {}) => {
+      let target = null;
+      if (queueId) {
+        target = queue.find((q) => q.id === queueId || toAgentSlug(q.id) === toAgentSlug(queueId));
+      }
+      if (!target && typeof index === 'number' && queue[index]) {
+        target = queue[index];
+      }
+      if (!target) {
+        target = queue.find((q) => q.id !== activePatient?.id) || queue[0];
+      }
+      if (target) {
+        handleSelectPatient(target);
+        return {
+          selectedQueueId: String(target.id || '').startsWith('live-') ? 'live-active' : target.id,
+          triage: target.triage,
+          allergies: target.allergies,
+        };
+      }
+      return { selectedQueueId: null };
+    },
+  });
+
+  useVacpAction({
+    id: 'doctor.draft_rx_rows',
+    targetRef: 'doctor.table.rx-draft',
+    title: 'Draft Prescription Rows',
+    description: 'Populate draft prescription rows in Module 3 Rx Composer and trigger allergy/Schedule X checks.',
+    risk: 'write',
+    idempotent: false,
+    domAgentId: 'doctor.tab.rx',
+    parametersSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['append', 'replace'] },
+        rows: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              medicine: { type: 'string' },
+              dosage: { type: 'string' },
+              frequency: { type: 'string' },
+              duration: { type: 'string' },
+              instructions: { type: 'string' },
+            },
+          },
+        },
+      },
+      required: ['rows'],
+    },
+    handler: async ({ rows = [], mode = 'append' } = {}) => {
+      const sanitizedRows = (Array.isArray(rows) ? rows : [])
+        .filter((r) => r && String(r.medicine || '').trim())
+        .map((r) => ({
+          medicine: String(r.medicine).trim(),
+          dosage: String(r.dosage || '500mg').trim(),
+          frequency: matchStandardFrequency(r.frequency || 'OD (Once daily)', freqOptions),
+          duration: String(r.duration || '5 days').trim(),
+          instructions: String(r.instructions || 'After meals').trim(),
+        }));
+
+      setActiveTab('rx');
+      setRxError(null);
+      setPrescriptionIssued(false);
+      setClinicalData((prev) => ({
+        ...prev,
+        prescription:
+          mode === 'replace'
+            ? sanitizedRows
+            : [...(prev.prescription || []), ...sanitizedRows],
+      }));
+      return { draftedCount: sanitizedRows.length, mode };
+    },
+  });
+
+  useVacpAction({
+    id: 'doctor.sign_prescription',
+    targetRef: 'doctor.btn.sign-rx',
+    title: 'Sign & Issue Prescription (PDF)',
+    description: 'Clinical signing gate: never executable by agents; spotlights button for direct physician click.',
+    risk: 'clinical-sign',
+    domAgentId: 'doctor.btn.sign-rx',
+    enabled: !isPrescriptionBlocked && !isIssuingRx,
+    disabledReason: isPrescriptionBlocked
+      ? 'Resolve allergy conflict, Schedule X block, or invalid Rx items before signing'
+      : null,
+    parametersSchema: { type: 'object', properties: {} },
+    handler: async () => {
+      setActiveTab('rx');
+      return { blocked: true, requiresDirectPhysicianClick: true };
+    },
+  });
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       <Script src={JITSI_EXTERNAL_API_URL} strategy="afterInteractive" />
@@ -907,6 +1287,10 @@ export default function DoctorQueuePage() {
             <button
               type="button"
               onClick={toggleAvailability}
+              data-agent-id="doctor.btn.toggle-availability"
+              data-agent-action="toggle-availability"
+              data-agent-risk="write"
+              data-agent-label="Toggle Doctor Availability"
               className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-semibold transition ${
                 isOnline
                   ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20'
@@ -976,10 +1360,19 @@ export default function DoctorQueuePage() {
               </div>
 
               <div className="space-y-3">
-                {queue.map((item) => (
+                {queue.map((item, qIdx) => {
+                  const entitySlug = String(item.id || '').startsWith('live-')
+                    ? `live-${qIdx}`
+                    : toAgentSlug(item.id || `q-${qIdx}`);
+                  return (
                   <div
                     key={item.id}
                     onClick={() => handleSelectPatient(item)}
+                    data-agent-id="doctor.queue.select"
+                    data-agent-entity-id={entitySlug}
+                    data-agent-action="select-patient"
+                    data-agent-risk="read"
+                    data-agent-label={`Select queue patient ${qIdx + 1}`}
                     className={`p-3.5 rounded-xl border cursor-pointer transition ${
                       activePatient.id === item.id
                         ? 'border-blue-500 bg-blue-500/10'
@@ -998,7 +1391,8 @@ export default function DoctorQueuePage() {
                       <span>Waiting: {item.waitTime}</span>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -1127,6 +1521,10 @@ export default function DoctorQueuePage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('scribe')}
+                  data-agent-id="doctor.tab.scribe"
+                  data-agent-action="switch-tab-scribe"
+                  data-agent-risk="read"
+                  data-agent-label="Live AI Clinical Scribing Tab"
                   className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition ${
                     activeTab === 'scribe'
                       ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
@@ -1139,6 +1537,10 @@ export default function DoctorQueuePage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('rx')}
+                  data-agent-id="doctor.tab.rx"
+                  data-agent-action="switch-tab-rx"
+                  data-agent-risk="read"
+                  data-agent-label="Prescription Generator Tab"
                   className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition ${
                     activeTab === 'rx'
                       ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
@@ -1187,6 +1589,10 @@ export default function DoctorQueuePage() {
                       type="button"
                       onClick={runScribeExtraction}
                       disabled={isScribing}
+                      data-agent-id="doctor.btn.run-scribe"
+                      data-agent-action="run-scribe-extraction"
+                      data-agent-risk="write"
+                      data-agent-label="Re-Run Clinical Extraction"
                       className="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1 disabled:opacity-50"
                     >
                       <Sparkles className="w-3 h-3" />
@@ -1361,6 +1767,10 @@ export default function DoctorQueuePage() {
                     <button
                       type="button"
                       onClick={handleAddMedicine}
+                      data-agent-id="doctor.rx.add"
+                      data-agent-action="add-medicine-row"
+                      data-agent-risk="write"
+                      data-agent-label="Add Medicine Row"
                       className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1 border border-slate-700 transition"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1444,6 +1854,11 @@ export default function DoctorQueuePage() {
                               <button
                                 type="button"
                                 onClick={() => handleRemoveMedicine(idx)}
+                                data-agent-id="doctor.rx.remove"
+                                data-agent-entity-id={`row-${idx}`}
+                                data-agent-action="remove-medicine-row"
+                                data-agent-risk="write"
+                                data-agent-label={`Remove Medicine Row ${idx + 1}`}
                                 className="p-1.5 text-slate-500 hover:text-rose-400 transition"
                                 title="Remove medicine"
                               >
@@ -1530,6 +1945,10 @@ export default function DoctorQueuePage() {
                     type="button"
                     disabled={isPrescriptionBlocked || isIssuingRx}
                     onClick={issuePrescription}
+                    data-agent-id="doctor.btn.sign-rx"
+                    data-agent-action="sign-prescription"
+                    data-agent-risk="clinical-sign"
+                    data-agent-label="Sign and Issue Prescription PDF"
                     className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs shadow-lg shadow-emerald-600/20 flex items-center gap-2 transition"
                   >
                     {isIssuingRx ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}

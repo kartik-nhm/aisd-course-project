@@ -17,9 +17,11 @@ import {
   UserCheck,
   Menu,
   X,
+  Sparkles,
 } from 'lucide-react';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
+import { useCopilot } from '@/lib/copilot-context';
 
 const DEMO_PERSONAS = [
   { role: 'patient', label: 'Patient: Kartik', badge: 'Patient' },
@@ -30,6 +32,7 @@ const DEMO_PERSONAS = [
 export default function Header() {
   const pathname = usePathname();
   const { user, demoLogin, logout } = useAuth();
+  const { isOpen: copilotOpen, toggleDrawer: toggleCopilot } = useCopilot();
   const [latencyMs, setLatencyMs] = useState(null);
   const [online, setOnline] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -85,13 +88,13 @@ export default function Header() {
   };
 
   const navItems = [
-    { label: 'Overview', href: '/', icon: Activity },
-    { label: 'Consultation', href: '/patient/consultation', icon: Video },
-    { label: 'Doctor Hub', href: '/doctor/queue', icon: Stethoscope },
-    { label: 'AI Chat', href: '/patient/chat', icon: MessageSquare },
-    { label: 'Records & Rx', href: '/patient/records', icon: FileText },
-    { label: 'Pharmacy Radar', href: '/pharmacy/alerts', icon: Building2 },
-    { label: 'Inventory', href: '/pharmacy/inventory', icon: Package },
+    { label: 'Overview', href: '/', icon: Activity, agentId: 'nav.link.overview' },
+    { label: 'Consultation', href: '/patient/consultation', icon: Video, agentId: 'nav.link.consultation' },
+    { label: 'Doctor Hub', href: '/doctor/queue', icon: Stethoscope, agentId: 'nav.link.doctor-hub' },
+    { label: 'AI Chat', href: '/patient/chat', icon: MessageSquare, agentId: 'nav.link.ai-chat' },
+    { label: 'Records & Rx', href: '/patient/records', icon: FileText, agentId: 'nav.link.records' },
+    { label: 'Pharmacy Radar', href: '/pharmacy/alerts', icon: Building2, agentId: 'nav.link.pharmacy-alerts' },
+    { label: 'Inventory', href: '/pharmacy/inventory', icon: Package, agentId: 'nav.link.inventory' },
   ];
 
   return (
@@ -122,6 +125,10 @@ export default function Header() {
                 <Link
                   key={item.href}
                   href={item.href}
+                  data-agent-id={item.agentId}
+                  data-agent-action="navigate"
+                  data-agent-risk="read"
+                  data-agent-label={`Navigate to ${item.label}`}
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                     isActive
                       ? 'bg-blue-600 text-white shadow-sm'
@@ -137,6 +144,24 @@ export default function Header() {
 
           {/* Right Status Indicator, Auth Pill & Mobile Toggle */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleCopilot}
+              data-agent-id="copilot.btn.toggle"
+              data-agent-action="toggle-copilot"
+              data-agent-risk="read"
+              data-agent-label="Toggle AI Copilot Drawer"
+              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap ${
+                copilotOpen
+                  ? 'bg-blue-600 border-blue-500 text-white shadow-sm shadow-blue-600/30'
+                  : 'bg-slate-900 hover:bg-slate-800 border-blue-500/35 text-blue-300 hover:text-white'
+              }`}
+              title="Open AI Copilot"
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">AI Copilot</span>
+            </button>
+
             <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900/80 border border-slate-800 text-[11px] text-slate-300 whitespace-nowrap">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -163,6 +188,10 @@ export default function Header() {
                 <button
                   type="button"
                   onClick={logout}
+                  data-agent-id="auth.btn.logout"
+                  data-agent-action="logout"
+                  data-agent-risk="write"
+                  data-agent-label="Sign Out"
                   className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-medium inline-flex items-center gap-1 transition"
                   title="Sign Out"
                 >
@@ -175,6 +204,10 @@ export default function Header() {
                 <button
                   type="button"
                   onClick={() => setDemoMenuOpen((prev) => !prev)}
+                  data-agent-id="auth.btn.demo-menu"
+                  data-agent-action="open-demo-menu"
+                  data-agent-risk="read"
+                  data-agent-label="Open Demo Persona Menu"
                   className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-medium inline-flex items-center gap-1 transition whitespace-nowrap"
                 >
                   <span>Demo Persona</span>
@@ -191,6 +224,11 @@ export default function Header() {
                         type="button"
                         disabled={Boolean(switchingRole)}
                         onClick={() => handleDemoSwitch(persona.role)}
+                        data-agent-id="auth.demo-switch"
+                        data-agent-entity-id={persona.role}
+                        data-agent-action="demo-login"
+                        data-agent-risk="write"
+                        data-agent-label={`Demo Sign In ${persona.badge}`}
                         className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-slate-200 hover:bg-slate-800 flex items-center justify-between transition disabled:opacity-50"
                       >
                         <span>{switchingRole === persona.role ? 'Signing in...' : persona.label}</span>
@@ -203,6 +241,10 @@ export default function Header() {
                 )}
                 <Link
                   href="/login"
+                  data-agent-id="nav.link.login"
+                  data-agent-action="navigate"
+                  data-agent-risk="read"
+                  data-agent-label="Navigate to Sign In"
                   className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition whitespace-nowrap"
                 >
                   <LogIn className="w-3.5 h-3.5" />
@@ -234,6 +276,10 @@ export default function Header() {
                   key={item.href}
                   href={item.href}
                   onClick={() => setMobileMenuOpen(false)}
+                  data-agent-id={item.agentId}
+                  data-agent-action="navigate"
+                  data-agent-risk="read"
+                  data-agent-label={`Navigate to ${item.label}`}
                   className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
                     isActive
                       ? 'bg-blue-600 text-white'
@@ -283,6 +329,11 @@ export default function Header() {
                         key={persona.role}
                         type="button"
                         onClick={() => handleDemoSwitch(persona.role)}
+                        data-agent-id="auth.demo-switch"
+                        data-agent-entity-id={persona.role}
+                        data-agent-action="demo-login"
+                        data-agent-risk="write"
+                        data-agent-label={`Demo Sign In ${persona.badge}`}
                         className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300 hover:text-white"
                       >
                         Demo {persona.badge}

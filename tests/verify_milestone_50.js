@@ -169,12 +169,20 @@ async function runMilestoneVerification() {
   const TEST_PORT = 8999;
   await new Promise((resolve) => server.listen(TEST_PORT, resolve));
 
-  async function api(path, method = 'GET', body = null) {
-    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  async function api(path, method = 'GET', body = null, token = null) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const opts = { method, headers };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetch(`http://localhost:${TEST_PORT}${path}`, opts);
     return res;
   }
+
+  // Obtain demo JWTs for authenticated endpoints
+  const patLogin = await (await api('/api/auth/demo-login', 'POST', { role: 'patient' })).json();
+  const docLogin = await (await api('/api/auth/demo-login', 'POST', { role: 'doctor' })).json();
+  const pharLogin = await (await api('/api/auth/demo-login', 'POST', { role: 'pharmacist' })).json();
+  assert(patLogin.token && docLogin.token && pharLogin.token, 'Demo JWT tokens issued');
 
   // 1. Health check
   const healthRes = await (await api('/health')).json();
@@ -185,7 +193,7 @@ async function runMilestoneVerification() {
   assert(docsRes.doctors.length >= 2, 'Doctors list accessible');
 
   // 3. Scribe simulate
-  const scribeSimRes = await (await api('/api/consultation/scribe/simulate', 'POST', {})).json();
+  const scribeSimRes = await (await api('/api/consultation/scribe/simulate', 'POST', {}, docLogin.token)).json();
   assert.strictEqual(scribeSimRes.success, true, 'Scribe simulation endpoint functional');
 
   // 4. Multilingual Chat message
@@ -197,11 +205,11 @@ async function runMilestoneVerification() {
   assert.strictEqual(chatRes.detected_condition, 'fever', 'Condition normalized in chat');
 
   // 5. Patient records
-  const recordsRes = await (await api('/api/consultation/records/9876543210')).json();
+  const recordsRes = await (await api('/api/consultation/records/9876543210', 'GET', null, patLogin.token)).json();
   assert.strictEqual(recordsRes.patient.phone, '9876543210', 'Patient records retrieved');
 
   // 6. Prescription PDF stream
-  const pdfStreamRes = await api('/api/consultation/prescription/pdf/consult-demo-001');
+  const pdfStreamRes = await api('/api/consultation/prescription/pdf/consult-demo-001', 'GET', null, patLogin.token);
   assert.strictEqual(pdfStreamRes.status, 200, 'PDF stream returns HTTP 200');
   assert.strictEqual(pdfStreamRes.headers.get('content-type'), 'application/pdf', 'PDF Content-Type valid');
 
@@ -210,7 +218,7 @@ async function runMilestoneVerification() {
     pincode: '560001',
     condition: 'dengue',
     count: 5,
-  })).json();
+  }, pharLogin.token)).json();
   assert.strictEqual(surgeSimRes.success, true, 'Simulate surge functional');
   assert.strictEqual(surgeSimRes.surgeDetected, true, 'Dengue surge correctly triggered at threshold');
 

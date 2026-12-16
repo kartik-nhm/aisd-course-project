@@ -13,14 +13,17 @@ const { sanitizePrescriptionItems } = require('./dosageParser');
  * 
  * @param {object} jsPDF - jsPDF constructor
  * @param {object} consultation - Structured consultation data
+ * @param {object} [options] - Optional compiler options ({ isDraft?: boolean })
  * @returns {object} Compiled jsPDF document instance
  */
-function compilePrescriptionPDF(jsPDF, consultation) {
+function compilePrescriptionPDF(jsPDF, consultation, options = {}) {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
     format: 'a4',
   });
+
+  const isDraft = Boolean(options?.isDraft ?? (consultation?.isSigned === false));
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -60,9 +63,21 @@ function compilePrescriptionPDF(jsPDF, consultation) {
     return y + lines.length * (size * 0.42);
   };
 
+  const stampDraftWatermark = () => {
+    if (!isDraft) return;
+    doc.setFillColor(254, 226, 226); // Red 100
+    doc.setDrawColor(220, 38, 38); // Red 600
+    doc.rect(margin, 5, contentWidth, 9, 'FD');
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(185, 28, 28);
+    doc.text('UNSIGNED DRAFT - NOT VALID FOR DISPENSING', pageWidth / 2, 11, { align: 'center' });
+  };
+
   const checkPageBreak = (neededHeight) => {
     if (cursorY + neededHeight > pageHeight - margin) {
       doc.addPage();
+      stampDraftWatermark();
       cursorY = margin;
       return true;
     }
@@ -83,6 +98,7 @@ function compilePrescriptionPDF(jsPDF, consultation) {
   };
 
   // 1. Clinic Header
+  stampDraftWatermark();
   doc.setFillColor(15, 23, 42); // Slate 900
   doc.rect(margin, cursorY, contentWidth, 22, 'F');
 
@@ -272,8 +288,13 @@ function compilePrescriptionPDF(jsPDF, consultation) {
   doc.setTextColor(15, 23, 42);
   doc.text(doctor.name, pageWidth - margin - 50, signoffY + 4);
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(100, 116, 139);
-  doc.text('Digitally Verified Prescriber', pageWidth - margin - 50, signoffY + 8);
+  if (isDraft) {
+    doc.setTextColor(185, 28, 28);
+    doc.text('UNSIGNED DRAFT — NOT VALID FOR DISPENSING', pageWidth - margin - 50, signoffY + 8);
+  } else {
+    doc.setTextColor(100, 116, 139);
+    doc.text('Digitally Verified Prescriber', pageWidth - margin - 50, signoffY + 8);
+  }
 
   // Legal Disclaimer Footer
   doc.setFontSize(7);

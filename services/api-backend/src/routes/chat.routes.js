@@ -10,17 +10,45 @@
  * 5. Deduplicated regional disease outbreak surveillance & STOMP/email alerting.
  */
 
+const crypto = require('crypto');
 const express = require('express');
 const ChatQueryLog = require('../models/ChatQueryLog');
-const { detectSurges, isCommunicable } = require('../../../../modules/pharmacy-alerts');
+const { detectSurges, isCommunicable, normalizeCondition } = require('../../../../modules/pharmacy-alerts');
 const {
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
 } = require('../../../../modules/multilingual-chatbot');
 const { env } = require('../config/env');
+const { attachAuth, requireAuth } = require('../middleware/auth');
 const { dispatchDeduplicatedSurgeAlerts } = require('./pharmacy.routes');
 
 const router = express.Router();
+router.use(attachAuth);
+
+function computeDailySurveillanceHash(req, explicitUserId) {
+  const dayBucket = new Date().toISOString().slice(0, 10);
+  const cleanedExplicit = String(explicitUserId || '').trim();
+  const isStaticDefault = !cleanedExplicit || ['patient-web', 'anonymous', 'guest'].includes(cleanedExplicit.toLowerCase());
+
+  let rawIdentity;
+  if (req.auth?.subject) {
+    rawIdentity = `auth:${req.auth.subject}`;
+  } else if (!isStaticDefault) {
+    rawIdentity = `user:${cleanedExplicit}`;
+  } else if (req.body?.sessionId) {
+    rawIdentity = `session:${String(req.body.sessionId).trim()}`;
+  } else {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const ua = req.headers['user-agent'] || 'unknown';
+    rawIdentity = `anon:${ip}|${ua}`;
+  }
+
+  return crypto
+    .createHmac('sha256', `${env.SURVEILLANCE_SALT_SECRET}:${dayBucket}`)
+    .update(rawIdentity)
+    .digest('hex')
+    .slice(0, 32);
+}
 
 const MAX_SESSION_CACHE = 500;
 const MAX_HISTORY_TURNS = 6;
@@ -288,7 +316,7 @@ router.post('/message', async (req, res) => {
     const {
       message,
       pincode: clientPincode,
-      userId = 'patient-web',
+      userId: rawUserId,
       language: forcedLang,
       history: providedHistory,
       sessionId,
@@ -375,19 +403,22 @@ router.post('/message', async (req, res) => {
     }
 
     const isNonClinicalIntake = condition === 'greeting' || condition === 'clarification_needed';
+    const normalizedCondition = isNonClinicalIntake ? condition : normalizeCondition(condition);
     const isSurveillanceEligible =
-      !isNonClinicalIntake && clinicalResult.surveillanceEligible !== false && isCommunicable(condition);
+      !isNonClinicalIntake && clinicalResult.surveillanceEligible !== false && isCommunicable(normalizedCondition);
+    const surveillanceUserHash = computeDailySurveillanceHash(req, rawUserId);
 
     // Skip ChatQueryLog for non-clinical greetings or clarification prompts
     if (!isNonClinicalIntake) {
       try {
         await ChatQueryLog.create({
           queryText: message.trim(),
-          detectedCondition: condition,
+          detectedCondition: normalizedCondition,
           pincode,
           detectedLanguage: activeLang,
           isVernacular,
-          userId,
+          userId: surveillanceUserHash,
+          isSynthetic: false,
           createdAt: new Date(),
         });
       } catch (logErr) {
@@ -407,7 +438,7 @@ router.post('/message', async (req, res) => {
           windowHours: env.PHARMACY_SURGE_WINDOW_HOURS || 24,
         });
 
-        const matchingAlert = alerts.find((a) => a.pincode === pincode && a.condition === condition);
+        const matchingAlert = alerts.find((a) => a.pincode === pincode && a.condition === normalizedCondition);
         if (matchingAlert) {
           alertDetails = matchingAlert;
           const { createdAlerts } = await dispatchDeduplicatedSurgeAlerts({
@@ -455,12 +486,46 @@ router.post('/message', async (req, res) => {
 
 /**
  * GET /api/chat/history
- * Returns recent anonymized symptom logs for disease mapping.
+ * Returns aggregated non-PII symptom counts by (pincode, detectedCondition, detectedLanguage).
+ * Restricted to pharmacist and admin roles; never returns raw queryText or userId.
  */
-router.get('/history', async (_req, res) => {
+router.get('/history', requireAuth(['pharmacist', 'admin']), async (_req, res) => {
   try {
-    const logs = await ChatQueryLog.find({}).sort({ createdAt: -1 }).limit(50).lean();
-    return res.json({ success: true, count: logs.length, logs });
+    const logs = await ChatQueryLog.find({ isSynthetic: { $ne: true } })
+      .select('pincode detectedCondition detectedLanguage createdAt')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const buckets = new Map();
+    for (const entry of logs) {
+      const pincode = String(entry.pincode || 'unknown').trim();
+      const detectedCondition = normalizeCondition(entry.detectedCondition);
+      const detectedLanguage = String(entry.detectedLanguage || 'English').trim();
+      const key = `${pincode}:::${detectedCondition}:::${detectedLanguage}`;
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (entry.createdAt && new Date(entry.createdAt) > new Date(existing.lastSeenAt)) {
+          existing.lastSeenAt = entry.createdAt;
+        }
+      } else {
+        buckets.set(key, {
+          pincode,
+          detectedCondition,
+          detectedLanguage,
+          count: 1,
+          lastSeenAt: entry.createdAt || null,
+        });
+      }
+    }
+
+    const aggregates = Array.from(buckets.values()).sort((a, b) => b.count - a.count);
+    return res.json({
+      success: true,
+      count: aggregates.length,
+      totalQueries: logs.length,
+      aggregates,
+    });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }

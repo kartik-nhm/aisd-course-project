@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const { env } = require('./config/env');
@@ -7,6 +9,8 @@ const authRoutes = require('./routes/auth.routes');
 const consultationRoutes = require('./routes/consultation.routes');
 const pharmacyRoutes = require('./routes/pharmacy.routes');
 const chatRoutes = require('./routes/chat.routes');
+const copilotRoutes = require('./routes/copilot.routes');
+const mcpServer = require('../../mcp-server/index');
 
 const app = express();
 
@@ -37,6 +41,23 @@ app.use('/api/auth', authRoutes);
 app.use('/api/consultation', consultationRoutes);
 app.use('/api/pharmacy', pharmacyRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/copilot', copilotRoutes);
+
+// Mount Streamable HTTP MCP endpoint
+app.use(
+  '/mcp',
+  mcpServer.createMcpRouter({
+    resolveBackendUrl: (req) =>
+      process.env.BACKEND_API_URL || `http://127.0.0.1:${req.socket?.localPort || env.PORT || 8080}`,
+  })
+);
+
+// Conditionally mount VACP Data & RPC routes if present
+const vacpRoutesPath = path.join(__dirname, 'routes', 'vacp.routes.js');
+if (fs.existsSync(vacpRoutesPath)) {
+  const vacpRoutes = require('./routes/vacp.routes');
+  app.use('/api/vacp', vacpRoutes);
+}
 
 // Compatibility alias
 app.use('/auth', authRoutes);

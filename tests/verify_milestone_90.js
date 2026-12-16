@@ -752,6 +752,7 @@ async function runMilestone90Verification() {
       // Simulate surge & 6h deduplication
       const surge1 = await request('/api/pharmacy/simulate-surge', {
         method: 'POST',
+        token: pharmacistToken,
         body: { pincode: '560001', condition: 'dengue', count: 5 },
       });
       assert.strictEqual(surge1.status, 200);
@@ -767,6 +768,7 @@ async function runMilestone90Verification() {
       // Second surge within 6h window must deduplicate (remain 1 active alert)
       const surge2 = await request('/api/pharmacy/simulate-surge', {
         method: 'POST',
+        token: pharmacistToken,
         body: { pincode: '560001', condition: 'dengue', count: 2 },
       });
       assert.strictEqual(surge2.status, 200);
@@ -777,7 +779,9 @@ async function runMilestone90Verification() {
       });
       assert.strictEqual(activeCount2, 1, '6h deduplication prevented duplicate active alert');
 
-      const alertsRes = await request('/api/pharmacy/alerts?pincode=560001&status=ACTIVE');
+      const alertsRes = await request('/api/pharmacy/alerts?pincode=560001&status=ACTIVE', {
+        token: pharmacistToken,
+      });
       assert.strictEqual(alertsRes.status, 200);
       const dengueAlert = alertsRes.data.alerts.find((a) => a.condition === 'dengue');
       assert(dengueAlert, 'Active dengue alert retrievable');

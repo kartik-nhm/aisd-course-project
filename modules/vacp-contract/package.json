@@ -1,0 +1,30 @@
+{
+  "name": "@smart-telehealth/vacp-contract",
+  "version": "1.0.0",
+  "description": "Shared Visual Analytics Context Protocol (VACP) schemas, validators, and structured error codes for smart-telehealth-platform.",
+  "main": "./index.js",
+  "exports": {
+    ".": {
+      "import": "./index.mjs",
+      "require": "./index.js",
+      "default": "./index.js"
+    },
+    "./errors": {
+      "import": "./errors.mjs",
+      "require": "./errors.js",
+      "default": "./errors.js"
+    },
+    "./schema": {
+      "import": "./schema.mjs",
+      "require": "./schema.js",
+      "default": "./schema.js"
+    }
+  },
+  "keywords": [
+    "vacp",
+    "telehealth",
+    "protocol",
+    "schema"
+  ],
+  "license": "ISC"
+}

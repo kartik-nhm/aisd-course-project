@@ -3,14 +3,17 @@
  * Connects Module 5 (Regional Pharmacy Early Alert System) with the REST API.
  */
 
+const crypto = require('crypto');
 const express = require('express');
 const Pharmacy = require('../models/Pharmacy');
 const ChatQueryLog = require('../models/ChatQueryLog');
 const PharmacyAlert = require('../models/PharmacyAlert');
+const ConsultationSummary = require('../models/ConsultationSummary');
+const SurveillanceBaseline = require('../models/SurveillanceBaseline');
+const InventoryMovement = require('../models/InventoryMovement');
 const {
   attachAuth,
   requireAuth,
-  requireRoleIfAuthenticated,
   recordAuditLog,
 } = require('../middleware/auth');
 const { env } = require('../config/env');
@@ -21,12 +24,188 @@ const {
   processAndDispatchAlerts,
   normalizeCondition,
   InventoryManager,
+  parseCanonicalMedicine,
+  evaluateStatisticalSurveillance,
+  estimatePharmacyDaysOfSupply,
 } = require('../../../../modules/pharmacy-alerts');
 
 const router = express.Router();
 router.use(attachAuth);
 
 const ALERT_DEDUP_WINDOW_MS = 6 * 60 * 60 * 1000;
+const ALLOWED_OUTCOME_REASONS = new Set([
+  'CONFIRMED_SHORTAGE',
+  'RESTOCKED',
+  'ALREADY_SUFFICIENT',
+  'FALSE_ALARM',
+]);
+const ALLOWED_MOVEMENT_SOURCES = new Set(['MANUAL', 'RESTOCK', 'ALERT_ACTION', 'AGENT']);
+const OUTCOME_STAT_FIELD = {
+  CONFIRMED_SHORTAGE: 'confirmed',
+  RESTOCKED: 'restocked',
+  ALREADY_SUFFICIENT: 'sufficient',
+  FALSE_ALARM: 'falseAlarm',
+};
+
+function resolveMovementSource(req) {
+  if (req.agentActor) return 'AGENT';
+  const explicit = String(req.body?.source || '').toUpperCase().trim();
+  if (ALLOWED_MOVEMENT_SOURCES.has(explicit)) return explicit;
+  if (req.body?.alertId) return 'ALERT_ACTION';
+  return 'MANUAL';
+}
+
+async function recordInventoryMovement({
+  pharmacyEmail,
+  pincode = '',
+  medicineName,
+  delta,
+  previousQty,
+  newQty,
+  source = 'MANUAL',
+  batchNumber = '',
+  expiryDate = null,
+}) {
+  const parsed = parseCanonicalMedicine(medicineName);
+  return InventoryMovement.create({
+    pharmacyEmail: String(pharmacyEmail || '').toLowerCase().trim(),
+    pincode: String(pincode || '').trim(),
+    medicineName: String(medicineName || '').trim(),
+    canonicalKey: parsed.canonicalKey || String(medicineName || '').toLowerCase().trim(),
+    delta: Number(delta || 0),
+    previousQty: Number(previousQty || 0),
+    newQty: Number(newQty || 0),
+    source,
+    batchNumber: String(batchNumber || ''),
+    expiryDate: expiryDate ? new Date(expiryDate) : null,
+    createdAt: new Date(),
+  });
+}
+
+async function recordAlertFeedbackBaseline({ pincode, condition, outcomeReason }) {
+  const statKey = OUTCOME_STAT_FIELD[outcomeReason];
+  if (!statKey || !pincode || !condition) return null;
+
+  const normCond = normalizeCondition(condition);
+  const existing = await SurveillanceBaseline.findOne({ pincode, condition: normCond }).lean();
+
+  const currentStats = {
+    confirmed: Number(existing?.feedbackStats?.confirmed || 0),
+    restocked: Number(existing?.feedbackStats?.restocked || 0),
+    sufficient: Number(existing?.feedbackStats?.sufficient || 0),
+    falseAlarm: Number(existing?.feedbackStats?.falseAlarm || 0),
+  };
+  currentStats[statKey] += 1;
+
+  let nextMultiplier = Number(existing?.sensitivityMultiplier || 1.0);
+  if (outcomeReason === 'FALSE_ALARM' && currentStats.falseAlarm >= 2) {
+    // Conservatively raise anomaly cutoff when repeated false alarms occur
+    nextMultiplier = Math.min(2.0, Number((nextMultiplier + 0.15).toFixed(2)));
+  } else if (
+    (outcomeReason === 'CONFIRMED_SHORTAGE' || outcomeReason === 'RESTOCKED') &&
+    nextMultiplier > 1.0
+  ) {
+    nextMultiplier = Math.max(1.0, Number((nextMultiplier - 0.1).toFixed(2)));
+  }
+
+  return SurveillanceBaseline.findOneAndUpdate(
+    { pincode, condition: normCond },
+    {
+      $set: {
+        pincode,
+        pincodePrefix: String(pincode).slice(0, 3),
+        condition: normCond,
+        feedbackStats: currentStats,
+        sensitivityMultiplier: nextMultiplier,
+        lastUpdatedAt: new Date(),
+      },
+      $setOnInsert: {
+        ewmaMean: 0,
+        ewmaVariance: 1.0,
+        dailyCounts: [],
+        sampleDays: 0,
+      },
+    },
+    { upsert: true, new: true }
+  );
+}
+
+// Bounded in-memory idempotency store (with in-flight deduplication)
+const MAX_IDEMPOTENCY_ENTRIES = 1000;
+const idempotencyCache = new Map();
+const inFlightIdempotency = new Map();
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function exactMedicineRegex(name) {
+  return new RegExp(`^${escapeRegex(String(name || '').trim())}$`, 'i');
+}
+
+function getIdempotencyKey(req) {
+  return String(req.headers['idempotency-key'] || req.body?.idempotencyKey || '').trim();
+}
+
+async function withIdempotency(req, scope, handler) {
+  const key = getIdempotencyKey(req);
+  if (!key) {
+    return handler();
+  }
+
+  const cacheKey = `${req.method}:${scope}:${req.auth?.subject || 'anon'}:${key}`;
+  if (idempotencyCache.has(cacheKey)) {
+    const cached = idempotencyCache.get(cacheKey);
+    return { status: cached.status, body: { ...cached.body, idempotentReplay: true } };
+  }
+
+  if (inFlightIdempotency.has(cacheKey)) {
+    const shared = await inFlightIdempotency.get(cacheKey);
+    return { status: shared.status, body: { ...shared.body, idempotentReplay: true } };
+  }
+
+  const execPromise = (async () => {
+    const result = await handler();
+    if (result.status >= 200 && result.status < 300) {
+      if (idempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
+        const oldest = idempotencyCache.keys().next().value;
+        idempotencyCache.delete(oldest);
+      }
+      idempotencyCache.set(cacheKey, result);
+    }
+    return result;
+  })();
+
+  inFlightIdempotency.set(cacheKey, execPromise);
+  try {
+    return await execPromise;
+  } finally {
+    inFlightIdempotency.delete(cacheKey);
+  }
+}
+
+function computeSurveillanceUserHash(req, explicitUserId) {
+  const dayBucket = new Date().toISOString().slice(0, 10);
+  const cleanedExplicit = String(explicitUserId || '').trim();
+  const isStaticDefault = !cleanedExplicit || ['patient-web', 'anonymous', 'guest'].includes(cleanedExplicit.toLowerCase());
+
+  let rawIdentity;
+  if (!isStaticDefault) {
+    rawIdentity = `user:${cleanedExplicit}`;
+  } else if (req.auth?.subject) {
+    rawIdentity = `auth:${req.auth.subject}`;
+  } else {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const ua = req.headers['user-agent'] || 'unknown';
+    rawIdentity = `anon:${ip}|${ua}`;
+  }
+
+  return crypto
+    .createHmac('sha256', `${env.SURVEILLANCE_SALT_SECRET}:${dayBucket}`)
+    .update(rawIdentity)
+    .digest('hex')
+    .slice(0, 32);
+}
 
 function getStompBroker(req) {
   return req.app.get('stompBroker');
@@ -41,6 +220,7 @@ async function dispatchDeduplicatedSurgeAlerts({
   stompBroker = null,
   resendApiKey = env.RESEND_API_KEY,
   senderEmail = env.RESEND_SENDER_EMAIL,
+  isSynthetic = false,
 }) {
   const createdAlerts = [];
   const deduplicatedAlerts = [];
@@ -52,6 +232,7 @@ async function dispatchDeduplicatedSurgeAlerts({
       pincode: alert.pincode,
       condition: alert.condition,
       status: 'ACTIVE',
+      isSynthetic: isSynthetic ? true : { $ne: true },
       createdAt: { $gte: cutoff },
     }).lean();
 
@@ -90,6 +271,7 @@ async function dispatchDeduplicatedSurgeAlerts({
       severity: alert.severity,
       recommendedMedicines: alert.recommendedMedicines,
       status: 'ACTIVE',
+      isSynthetic: Boolean(isSynthetic),
       dispatchedToCount: perAlertDispatch[0]?.recipientsCount || 0,
       createdAt: new Date(),
     });
@@ -135,12 +317,10 @@ router.get('/list', async (req, res) => {
 /**
  * Get inventory for a pharmacy by ?email= or authenticated pharmacist email.
  */
-router.get('/inventory', async (req, res) => {
+router.get('/inventory', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
-    const email = String(req.query?.email || req.auth?.email || '').toLowerCase().trim();
-    if (!email) {
-      return res.status(400).json({ error: 'Pharmacy email is required' });
-    }
+    const email = resolveTargetPharmacyEmail(req, res);
+    if (!email) return;
 
     const pharmacy = await Pharmacy.findOne({ email }).lean();
     if (!pharmacy) {
@@ -160,7 +340,7 @@ router.get('/inventory', async (req, res) => {
 });
 
 /**
- * Add or upsert an inventory item for the pharmacist's store.
+ * Add or upsert an inventory item for the pharmacist's store (atomic positional update / $push).
  */
 router.post('/inventory/items', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
@@ -175,58 +355,122 @@ router.post('/inventory/items', requireAuth(['pharmacist', 'admin']), async (req
       return res.status(400).json({ error: 'quantity must be a non-negative number' });
     }
 
-    const pharmacy = await Pharmacy.findOne({ email }).lean();
-    if (!pharmacy) {
-      return res.status(404).json({ error: 'Pharmacy record not found' });
-    }
+    const result = await withIdempotency(req, `post-inv:${email}`, async () => {
+      const normalizedName = String(medicineName).trim();
+      const medRegex = exactMedicineRegex(normalizedName);
+      const idempotencyKey = getIdempotencyKey(req);
 
-    const normalizedName = String(medicineName).trim();
-    const inventory = Array.isArray(pharmacy.inventory) ? [...pharmacy.inventory] : [];
-    const existingIdx = inventory.findIndex(
-      (item) => String(item.medicineName || '').toLowerCase().trim() === normalizedName.toLowerCase()
-    );
+      const newItem = {
+        medicineName: normalizedName,
+        quantity: Number(quantity ?? 0),
+        minimumRequired: Number(minimumRequired ?? 20),
+        batchNumber: String(batchNumber || ''),
+        expiryDate: expiryDate ? new Date(expiryDate) : null,
+      };
 
-    const newItem = {
-      medicineName: normalizedName,
-      quantity: Number(quantity ?? 0),
-      minimumRequired: Number(minimumRequired ?? 20),
-      batchNumber: String(batchNumber || ''),
-      expiryDate: expiryDate ? new Date(expiryDate) : null,
-    };
+      const snapshotBefore = await Pharmacy.findOne({ email }).lean();
+      if (!snapshotBefore) {
+        return { status: 404, body: { error: 'Pharmacy record not found' } };
+      }
 
-    if (existingIdx !== -1) {
-      inventory[existingIdx] = { ...inventory[existingIdx], ...newItem };
-    } else {
-      inventory.push(newItem);
-    }
+      const existingItem = (snapshotBefore.inventory || []).find((i) =>
+        medRegex.test(String(i.medicineName || '').trim())
+      );
+      const previousQty = existingItem ? Number(existingItem.quantity || 0) : 0;
 
-    const updated = await Pharmacy.findOneAndUpdate(
-      { _id: pharmacy._id },
-      { $set: { inventory } },
-      { new: true }
-    );
+      let isUpdate = false;
+      let updated = await Pharmacy.findOneAndUpdate(
+        { email, 'inventory.medicineName': medRegex },
+        {
+          $set: {
+            'inventory.$[elem].medicineName': newItem.medicineName,
+            'inventory.$[elem].quantity': newItem.quantity,
+            'inventory.$[elem].minimumRequired': newItem.minimumRequired,
+            'inventory.$[elem].batchNumber': newItem.batchNumber,
+            'inventory.$[elem].expiryDate': newItem.expiryDate,
+          },
+        },
+        { arrayFilters: [{ 'elem.medicineName': medRegex }], new: true }
+      );
 
-    await recordAuditLog({
-      userId: req.auth.subject || email,
-      userRole: req.auth.role,
-      action: existingIdx !== -1 ? 'UPDATE_PHARMACY_INVENTORY' : 'ADD_PHARMACY_INVENTORY',
-      resourceType: 'Pharmacy',
-      resourceId: String(pharmacy._id),
-      details: { email, medicineName: normalizedName, quantity: newItem.quantity },
+      if (updated) {
+        isUpdate = true;
+      } else {
+        updated = await Pharmacy.findOneAndUpdate(
+          { email, 'inventory.medicineName': { $not: medRegex } },
+          { $push: { inventory: newItem } },
+          { new: true }
+        );
+        if (!updated) {
+          // Concurrent insert won the race; retry atomic positional update
+          isUpdate = true;
+          updated = await Pharmacy.findOneAndUpdate(
+            { email, 'inventory.medicineName': medRegex },
+            {
+              $set: {
+                'inventory.$[elem].medicineName': newItem.medicineName,
+                'inventory.$[elem].quantity': newItem.quantity,
+                'inventory.$[elem].minimumRequired': newItem.minimumRequired,
+                'inventory.$[elem].batchNumber': newItem.batchNumber,
+                'inventory.$[elem].expiryDate': newItem.expiryDate,
+              },
+            },
+            { arrayFilters: [{ 'elem.medicineName': medRegex }], new: true }
+          );
+        }
+      }
+
+      try {
+        await recordAuditLog({
+          userId: req.auth.subject || email,
+          userRole: req.auth.role,
+          action: isUpdate ? 'UPDATE_PHARMACY_INVENTORY' : 'ADD_PHARMACY_INVENTORY',
+          resourceType: 'Pharmacy',
+          resourceId: String(snapshotBefore._id),
+          agentActor: req.agentActor,
+          failClosed: true,
+          details: {
+            email,
+            medicineName: normalizedName,
+            quantity: newItem.quantity,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          },
+        });
+      } catch (auditErr) {
+        await Pharmacy.updateOne({ _id: snapshotBefore._id }, { $set: { inventory: snapshotBefore.inventory || [] } });
+        throw auditErr;
+      }
+
+      await recordInventoryMovement({
+        pharmacyEmail: email,
+        pincode: snapshotBefore.pincode,
+        medicineName: newItem.medicineName,
+        delta: newItem.quantity - previousQty,
+        previousQty,
+        newQty: newItem.quantity,
+        source: resolveMovementSource(req),
+        batchNumber: newItem.batchNumber,
+        expiryDate: newItem.expiryDate,
+      });
+
+      return {
+        status: isUpdate ? 200 : 201,
+        body: {
+          success: true,
+          item: newItem,
+          inventory: updated?.inventory || [],
+        },
+      };
     });
 
-    return res.status(existingIdx !== -1 ? 200 : 201).json({
-      success: true,
-      item: newItem,
-      inventory: updated.inventory || [],
-    });
+    return res.status(result.status).json(result.body);
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
 });
 
 /**
- * Update quantity, minimum threshold, batch, or expiry of an existing inventory item.
+ * Update quantity, minimum threshold, batch, or expiry of an existing inventory item (atomic arrayFilters).
  */
 router.patch('/inventory/items/:medicineName', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
@@ -234,58 +478,123 @@ router.patch('/inventory/items/:medicineName', requireAuth(['pharmacist', 'admin
     if (!email) return;
 
     const targetMed = decodeURIComponent(req.params.medicineName || '').trim();
-    const pharmacy = await Pharmacy.findOne({ email }).lean();
-    if (!pharmacy) {
-      return res.status(404).json({ error: 'Pharmacy record not found' });
-    }
-
-    const inventory = Array.isArray(pharmacy.inventory) ? [...pharmacy.inventory] : [];
-    const idx = inventory.findIndex(
-      (item) => String(item.medicineName || '').toLowerCase().trim() === targetMed.toLowerCase()
-    );
-    if (idx === -1) {
-      return res.status(404).json({ error: `Inventory item "${targetMed}" not found` });
-    }
-
     const body = req.body || {};
-    const currentItem = { ...inventory[idx] };
-    if (body.delta !== undefined) {
-      currentItem.quantity = Math.max(0, Number(currentItem.quantity || 0) + Number(body.delta));
-    } else if (body.quantity !== undefined) {
-      if (Number.isNaN(Number(body.quantity)) || Number(body.quantity) < 0) {
-        return res.status(400).json({ error: 'quantity must be a non-negative number' });
-      }
-      currentItem.quantity = Number(body.quantity);
+
+    if (body.delta !== undefined && Number.isNaN(Number(body.delta))) {
+      return res.status(400).json({ error: 'delta must be a valid number' });
     }
-    if (body.minimumRequired !== undefined) currentItem.minimumRequired = Number(body.minimumRequired);
-    if (body.batchNumber !== undefined) currentItem.batchNumber = String(body.batchNumber);
-    if (body.expiryDate !== undefined) currentItem.expiryDate = body.expiryDate ? new Date(body.expiryDate) : null;
+    if (body.quantity !== undefined && (Number.isNaN(Number(body.quantity)) || Number(body.quantity) < 0)) {
+      return res.status(400).json({ error: 'quantity must be a non-negative number' });
+    }
 
-    inventory[idx] = currentItem;
+    const result = await withIdempotency(req, `patch-inv:${email}:${targetMed.toLowerCase()}`, async () => {
+      const medRegex = exactMedicineRegex(targetMed);
+      const idempotencyKey = getIdempotencyKey(req);
 
-    const updated = await Pharmacy.findOneAndUpdate(
-      { _id: pharmacy._id },
-      { $set: { inventory } },
-      { new: true }
-    );
+      const snapshotBefore = await Pharmacy.findOne({ email }).lean();
+      if (!snapshotBefore) {
+        return { status: 404, body: { error: 'Pharmacy record not found' } };
+      }
 
-    await recordAuditLog({
-      userId: req.auth.subject || email,
-      userRole: req.auth.role,
-      action: 'PATCH_PHARMACY_INVENTORY',
-      resourceType: 'Pharmacy',
-      resourceId: String(pharmacy._id),
-      details: { email, medicineName: currentItem.medicineName, quantity: currentItem.quantity },
+      const existingItem = (snapshotBefore.inventory || []).find((i) =>
+        medRegex.test(String(i.medicineName || '').trim())
+      );
+      if (!existingItem) {
+        return { status: 404, body: { error: `Inventory item "${targetMed}" not found` } };
+      }
+
+      const setFields = {};
+      if (body.minimumRequired !== undefined) setFields['inventory.$[elem].minimumRequired'] = Number(body.minimumRequired);
+      if (body.batchNumber !== undefined) setFields['inventory.$[elem].batchNumber'] = String(body.batchNumber);
+      if (body.expiryDate !== undefined) setFields['inventory.$[elem].expiryDate'] = body.expiryDate ? new Date(body.expiryDate) : null;
+
+      const updateOp = {};
+      if (body.delta !== undefined) {
+        updateOp.$inc = { 'inventory.$[elem].quantity': Number(body.delta) };
+      } else if (body.quantity !== undefined) {
+        setFields['inventory.$[elem].quantity'] = Number(body.quantity);
+      }
+      if (Object.keys(setFields).length > 0) {
+        updateOp.$set = setFields;
+      }
+
+      let updated;
+      if (Object.keys(updateOp).length > 0) {
+        updated = await Pharmacy.findOneAndUpdate(
+          { email, 'inventory.medicineName': medRegex },
+          updateOp,
+          { arrayFilters: [{ 'elem.medicineName': medRegex }], new: true }
+        );
+
+        // Clamp quantity to 0 if a negative delta crossed below zero
+        const afterItem = (updated?.inventory || []).find((i) =>
+          medRegex.test(String(i.medicineName || '').trim())
+        );
+        if (afterItem && Number(afterItem.quantity) < 0) {
+          updated = await Pharmacy.findOneAndUpdate(
+            { email, 'inventory.medicineName': medRegex },
+            { $set: { 'inventory.$[elem].quantity': 0 } },
+            { arrayFilters: [{ 'elem.medicineName': medRegex }], new: true }
+          );
+        }
+      } else {
+        updated = snapshotBefore;
+      }
+
+      const updatedItem = (updated?.inventory || []).find((i) =>
+        medRegex.test(String(i.medicineName || '').trim())
+      );
+
+      try {
+        await recordAuditLog({
+          userId: req.auth.subject || email,
+          userRole: req.auth.role,
+          action: 'UPDATE_PHARMACY_INVENTORY',
+          resourceType: 'Pharmacy',
+          resourceId: String(snapshotBefore._id),
+          agentActor: req.agentActor,
+          failClosed: true,
+          details: {
+            email,
+            medicineName: updatedItem?.medicineName || targetMed,
+            quantity: updatedItem?.quantity,
+            ...(body.delta !== undefined ? { delta: Number(body.delta) } : {}),
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          },
+        });
+      } catch (auditErr) {
+        await Pharmacy.updateOne({ _id: snapshotBefore._id }, { $set: { inventory: snapshotBefore.inventory || [] } });
+        throw auditErr;
+      }
+
+      const previousQty = Number(existingItem.quantity || 0);
+      const newQty = Number(updatedItem?.quantity ?? previousQty);
+      await recordInventoryMovement({
+        pharmacyEmail: email,
+        pincode: snapshotBefore.pincode,
+        medicineName: updatedItem?.medicineName || targetMed,
+        delta: newQty - previousQty,
+        previousQty,
+        newQty,
+        source: resolveMovementSource(req),
+        batchNumber: updatedItem?.batchNumber || '',
+        expiryDate: updatedItem?.expiryDate || null,
+      });
+
+      return {
+        status: 200,
+        body: { success: true, item: updatedItem, inventory: updated?.inventory || [] },
+      };
     });
 
-    return res.json({ success: true, item: currentItem, inventory: updated.inventory || [] });
+    return res.status(result.status).json(result.body);
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
 });
 
 /**
- * Remove an inventory item by medicineName.
+ * Remove an inventory item by medicineName (atomic $pull).
  */
 router.delete('/inventory/items/:medicineName', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
@@ -293,36 +602,68 @@ router.delete('/inventory/items/:medicineName', requireAuth(['pharmacist', 'admi
     if (!email) return;
 
     const targetMed = decodeURIComponent(req.params.medicineName || '').trim();
-    const pharmacy = await Pharmacy.findOne({ email }).lean();
-    if (!pharmacy) {
-      return res.status(404).json({ error: 'Pharmacy record not found' });
-    }
+    const result = await withIdempotency(req, `delete-inv:${email}:${targetMed.toLowerCase()}`, async () => {
+      const medRegex = exactMedicineRegex(targetMed);
+      const idempotencyKey = getIdempotencyKey(req);
 
-    const inventory = Array.isArray(pharmacy.inventory) ? pharmacy.inventory : [];
-    const remaining = inventory.filter(
-      (item) => String(item.medicineName || '').toLowerCase().trim() !== targetMed.toLowerCase()
-    );
+      const snapshotBefore = await Pharmacy.findOne({ email }).lean();
+      if (!snapshotBefore) {
+        return { status: 404, body: { error: 'Pharmacy record not found' } };
+      }
 
-    if (remaining.length === inventory.length) {
-      return res.status(404).json({ error: `Inventory item "${targetMed}" not found` });
-    }
+      const removedItem = (snapshotBefore.inventory || []).find((i) =>
+        medRegex.test(String(i.medicineName || '').trim())
+      );
+      if (!removedItem) {
+        return { status: 404, body: { error: `Inventory item "${targetMed}" not found` } };
+      }
 
-    const updated = await Pharmacy.findOneAndUpdate(
-      { _id: pharmacy._id },
-      { $set: { inventory: remaining } },
-      { new: true }
-    );
+      const updated = await Pharmacy.findOneAndUpdate(
+        { _id: snapshotBefore._id },
+        { $pull: { inventory: { medicineName: medRegex } } },
+        { new: true }
+      );
 
-    await recordAuditLog({
-      userId: req.auth.subject || email,
-      userRole: req.auth.role,
-      action: 'DELETE_PHARMACY_INVENTORY',
-      resourceType: 'Pharmacy',
-      resourceId: String(pharmacy._id),
-      details: { email, medicineName: targetMed },
+      try {
+        await recordAuditLog({
+          userId: req.auth.subject || email,
+          userRole: req.auth.role,
+          action: 'DELETE_PHARMACY_INVENTORY',
+          resourceType: 'Pharmacy',
+          resourceId: String(snapshotBefore._id),
+          agentActor: req.agentActor,
+          failClosed: true,
+          details: {
+            email,
+            medicineName: targetMed,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          },
+        });
+      } catch (auditErr) {
+        await Pharmacy.updateOne({ _id: snapshotBefore._id }, { $set: { inventory: snapshotBefore.inventory || [] } });
+        throw auditErr;
+      }
+
+      const previousQty = Number(removedItem.quantity || 0);
+      await recordInventoryMovement({
+        pharmacyEmail: email,
+        pincode: snapshotBefore.pincode,
+        medicineName: removedItem.medicineName || targetMed,
+        delta: -previousQty,
+        previousQty,
+        newQty: 0,
+        source: resolveMovementSource(req),
+        batchNumber: removedItem.batchNumber || '',
+        expiryDate: removedItem.expiryDate || null,
+      });
+
+      return {
+        status: 200,
+        body: { success: true, deleted: targetMed, inventory: updated?.inventory || [] },
+      };
     });
 
-    return res.json({ success: true, deleted: targetMed, inventory: updated.inventory || [] });
+    return res.status(result.status).json(result.body);
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -330,6 +671,7 @@ router.delete('/inventory/items/:medicineName', requireAuth(['pharmacist', 'admi
 
 /**
  * Transition alert status: ACTIVE -> ACKNOWLEDGED | RESOLVED (or ACKNOWLEDGED -> RESOLVED).
+ * Supports outcomeReason: CONFIRMED_SHORTAGE, RESTOCKED, ALREADY_SUFFICIENT, FALSE_ALARM.
  */
 router.patch('/alerts/:alertId/status', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
@@ -339,47 +681,98 @@ router.patch('/alerts/:alertId/status', requireAuth(['pharmacist', 'admin']), as
       return res.status(400).json({ error: 'Status must be ACKNOWLEDGED or RESOLVED' });
     }
 
-    const existing = await PharmacyAlert.findOne({
-      $or: [{ alertId }, { _id: alertId }],
-    }).lean();
-
-    if (!existing) {
-      return res.status(404).json({ error: 'Pharmacy alert not found' });
+    const rawOutcome = req.body?.outcomeReason;
+    let normalizedReason = '';
+    if (rawOutcome !== undefined && rawOutcome !== null && String(rawOutcome).trim() !== '') {
+      normalizedReason = String(rawOutcome).toUpperCase().trim();
+      if (!ALLOWED_OUTCOME_REASONS.has(normalizedReason)) {
+        return res.status(400).json({
+          error: 'Invalid outcomeReason. Allowed values: CONFIRMED_SHORTAGE, RESTOCKED, ALREADY_SUFFICIENT, FALSE_ALARM',
+        });
+      }
     }
 
-    if (existing.status === 'RESOLVED' && nextStatus !== 'RESOLVED') {
-      return res.status(400).json({ error: 'Resolved alerts cannot revert to ACKNOWLEDGED' });
-    }
+    const result = await withIdempotency(req, `patch-alert:${alertId}:${nextStatus}:${normalizedReason}`, async () => {
+      const idempotencyKey = getIdempotencyKey(req);
+      const existing = await PharmacyAlert.findOne({
+        $or: [{ alertId }, { _id: alertId }],
+      }).lean();
 
-    const updated = await PharmacyAlert.findOneAndUpdate(
-      { _id: existing._id },
-      { $set: { status: nextStatus } },
-      { new: true }
-    );
+      if (!existing) {
+        return { status: 404, body: { error: 'Pharmacy alert not found' } };
+      }
 
-    await recordAuditLog({
-      userId: req.auth.subject || req.auth.email,
-      userRole: req.auth.role,
-      action: 'UPDATE_ALERT_STATUS',
-      resourceType: 'PharmacyAlert',
-      resourceId: String(existing.alertId || existing._id),
-      details: { previousStatus: existing.status, nextStatus, pincode: existing.pincode },
+      if (existing.status === 'RESOLVED' && nextStatus !== 'RESOLVED') {
+        return { status: 400, body: { error: 'Resolved alerts cannot revert to ACKNOWLEDGED' } };
+      }
+
+      const updateFields = { status: nextStatus };
+      if (normalizedReason) updateFields.outcomeReason = normalizedReason;
+      if (nextStatus === 'RESOLVED') updateFields.resolvedAt = new Date();
+
+      const updated = await PharmacyAlert.findOneAndUpdate(
+        { _id: existing._id },
+        { $set: updateFields },
+        { new: true }
+      );
+
+      try {
+        await recordAuditLog({
+          userId: req.auth.subject || req.auth.email,
+          userRole: req.auth.role,
+          action: 'UPDATE_ALERT_STATUS',
+          resourceType: 'PharmacyAlert',
+          resourceId: String(existing.alertId || existing._id),
+          agentActor: req.agentActor,
+          failClosed: true,
+          details: {
+            previousStatus: existing.status,
+            nextStatus,
+            outcomeReason: normalizedReason || existing.outcomeReason || '',
+            pincode: existing.pincode,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          },
+        });
+      } catch (auditErr) {
+        await PharmacyAlert.updateOne(
+          { _id: existing._id },
+          {
+            $set: {
+              status: existing.status,
+              outcomeReason: existing.outcomeReason || '',
+              resolvedAt: existing.resolvedAt || null,
+            },
+          }
+        );
+        throw auditErr;
+      }
+
+      if (normalizedReason && existing.outcomeReason !== normalizedReason) {
+        await recordAlertFeedbackBaseline({
+          pincode: existing.pincode,
+          condition: existing.condition,
+          outcomeReason: normalizedReason,
+        });
+      }
+
+      const broker = getStompBroker(req);
+      if (broker && typeof broker.broadcastToTopic === 'function') {
+        const statusPayload = {
+          type: 'ALERT_STATUS_UPDATED',
+          alertId: updated.alertId,
+          pincode: updated.pincode,
+          status: updated.status,
+          outcomeReason: updated.outcomeReason || '',
+          timestamp: new Date().toISOString(),
+        };
+        broker.broadcastToTopic(`/topic/pharmacy/alerts/${updated.pincode}`, statusPayload);
+        broker.broadcastToTopic('/topic/pharmacy/alerts', statusPayload);
+      }
+
+      return { status: 200, body: { success: true, alert: updated } };
     });
 
-    const broker = getStompBroker(req);
-    if (broker && typeof broker.broadcastToTopic === 'function') {
-      const statusPayload = {
-        type: 'ALERT_STATUS_UPDATED',
-        alertId: updated.alertId,
-        pincode: updated.pincode,
-        status: updated.status,
-        timestamp: new Date().toISOString(),
-      };
-      broker.broadcastToTopic(`/topic/pharmacy/alerts/${updated.pincode}`, statusPayload);
-      broker.broadcastToTopic('/topic/pharmacy/alerts', statusPayload);
-    }
-
-    return res.json({ success: true, alert: updated });
+    return res.status(result.status).json(result.body);
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }
@@ -389,7 +782,7 @@ router.patch('/alerts/:alertId/status', requireAuth(['pharmacist', 'admin']), as
  * Log incoming patient chatbot query with detected condition & pincode.
  * Automatically runs surge check if query threshold is reached.
  */
-router.post('/log-query', async (req, res) => {
+router.post('/log-query', requireAuth(['patient', 'pharmacist', 'admin', 'doctor']), async (req, res) => {
   try {
     const { queryText, condition, pincode, language, userId } = req.body;
     if (!queryText || !pincode) {
@@ -397,13 +790,15 @@ router.post('/log-query', async (req, res) => {
     }
 
     const detectedCondition = normalizeCondition(condition || queryText);
+    const surveillanceUserHash = computeSurveillanceUserHash(req, userId);
 
     const logEntry = await ChatQueryLog.create({
       queryText,
       detectedCondition,
       pincode: String(pincode).trim(),
       detectedLanguage: language || 'English',
-      userId: userId || 'anonymous',
+      userId: surveillanceUserHash,
+      isSynthetic: false,
     });
 
     const alerts = await detectSurges({
@@ -412,7 +807,7 @@ router.post('/log-query', async (req, res) => {
       windowHours: env.PHARMACY_SURGE_WINDOW_HOURS,
     });
 
-    const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim());
+    const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim() && a.condition === detectedCondition);
     let dispatchSummary = null;
 
     if (matchingAlert) {
@@ -439,7 +834,7 @@ router.post('/log-query', async (req, res) => {
 /**
  * Manually or periodically evaluate regional surges across all pincodes.
  */
-router.post('/evaluate-surges', async (req, res) => {
+router.post('/evaluate-surges', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
     const alerts = await detectSurges({
       ChatQueryLog,
@@ -466,7 +861,7 @@ router.post('/evaluate-surges', async (req, res) => {
 /**
  * Get alerts for a pharmacist dashboard (optional ?pincode= and ?status=; defaults to ACTIVE, ALL returns all).
  */
-router.get('/alerts', async (req, res) => {
+router.get('/alerts', requireAuth(['pharmacist', 'admin', 'doctor']), async (req, res) => {
   try {
     const { pincode, status } = req.query;
     const filter = {};
@@ -487,7 +882,7 @@ router.get('/alerts', async (req, res) => {
 /**
  * Register or update pharmacy store details and inventory.
  */
-router.post('/register', requireRoleIfAuthenticated(['pharmacist', 'admin']), async (req, res) => {
+router.post('/register', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
     const { name, email, phone, pincode, licenseNumber, address, inventory } = req.body;
     if (!name || !email || !pincode || !licenseNumber) {
@@ -523,7 +918,7 @@ router.post('/register', requireRoleIfAuthenticated(['pharmacist', 'admin']), as
 /**
  * Check stock deficit for a pharmacy against the latest regional surge advisory.
  */
-router.get('/inventory/deficit-check', requireRoleIfAuthenticated(['pharmacist', 'admin']), async (req, res) => {
+router.get('/inventory/deficit-check', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
     const email = String(req.query?.email || req.auth?.email || '').toLowerCase().trim();
     if (!email) return res.status(400).json({ error: 'Pharmacy email is required' });
@@ -562,8 +957,9 @@ router.get('/inventory/deficit-check', requireRoleIfAuthenticated(['pharmacist',
 
 /**
  * Simulate surge queries for testing and demonstration.
+ * Tagged with isSynthetic: true so simulated logs/alerts never contaminate real surveillance baselines.
  */
-router.post('/simulate-surge', async (req, res) => {
+router.post('/simulate-surge', requireAuth(['pharmacist', 'admin', 'doctor']), async (req, res) => {
   try {
     const { pincode = '560001', condition = 'fever', count = 5 } = req.body;
     const normCond = normalizeCondition(condition);
@@ -576,6 +972,7 @@ router.post('/simulate-surge', async (req, res) => {
         detectedLanguage: 'English',
         isVernacular: false,
         userId: `sim-user-${i + 1}`,
+        isSynthetic: true,
         createdAt: new Date(),
       });
     }
@@ -584,6 +981,7 @@ router.post('/simulate-surge', async (req, res) => {
       ChatQueryLog,
       threshold: env.PHARMACY_SURGE_THRESHOLD || 5,
       windowHours: env.PHARMACY_SURGE_WINDOW_HOURS || 24,
+      includeSynthetic: true,
     });
 
     const matchingAlert = alerts.find((a) => a.pincode === String(pincode).trim() && a.condition === normCond);
@@ -593,6 +991,7 @@ router.post('/simulate-surge', async (req, res) => {
       const { dispatchResults } = await dispatchDeduplicatedSurgeAlerts({
         alerts: [matchingAlert],
         stompBroker: getStompBroker(req),
+        isSynthetic: true,
       });
       dispatchSummary = dispatchResults;
     }
@@ -602,9 +1001,118 @@ router.post('/simulate-surge', async (req, res) => {
       simulatedCount: count,
       pincode,
       condition: normCond,
+      isSynthetic: true,
       surgeDetected: Boolean(matchingAlert),
       alert: matchingAlert,
       dispatchSummary,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Statistical surveillance & deterministic regimen-multiplier demand forecast.
+ * Strictly filters out synthetic simulation logs (isSynthetic: { $ne: true }).
+ */
+router.get('/surveillance/forecast', requireAuth(['pharmacist', 'admin', 'doctor']), async (req, res) => {
+  try {
+    const pincodeFilter = String(req.query?.pincode || '').trim();
+    const windowHours = Math.max(1, Number(req.query?.windowHours || env.PHARMACY_SURGE_WINDOW_HOURS || 24));
+    const threshold = Math.max(1, Number(req.query?.threshold || env.PHARMACY_SURGE_THRESHOLD || 5));
+    const requestedEmail = String(req.query?.email || req.auth?.email || '').toLowerCase().trim();
+
+    const { assessments } = await evaluateStatisticalSurveillance({
+      ChatQueryLog,
+      ConsultationSummary,
+      SurveillanceBaseline,
+      threshold,
+      windowHours,
+      includeSynthetic: false,
+    });
+
+    const filtered = pincodeFilter
+      ? assessments.filter((a) => a.pincode === pincodeFilter)
+      : assessments;
+
+    // Optional pharmacy inventory context for deterministic days-of-supply estimation
+    let targetPharmacy = null;
+    if (requestedEmail) {
+      targetPharmacy = await Pharmacy.findOne({ email: requestedEmail }).lean();
+    }
+    const pharmaciesByPincode = new Map();
+    if (targetPharmacy) {
+      pharmaciesByPincode.set(targetPharmacy.pincode, targetPharmacy);
+    } else if (filtered.length > 0) {
+      const pincodes = Array.from(new Set(filtered.map((f) => f.pincode)));
+      const regionalPharmacies = await Pharmacy.find({ pincode: { $in: pincodes } }).lean();
+      for (const ph of regionalPharmacies) {
+        if (!pharmaciesByPincode.has(ph.pincode)) {
+          pharmaciesByPincode.set(ph.pincode, ph);
+        }
+      }
+    }
+
+    const baselines = await SurveillanceBaseline.find(
+      pincodeFilter ? { pincode: pincodeFilter } : {}
+    ).lean();
+    const baselineMap = new Map();
+    for (const b of baselines) {
+      baselineMap.set(`${b.pincode}:::${b.condition}`, b);
+    }
+
+    const forecasts = filtered.map((item) => {
+      const bl = baselineMap.get(`${item.pincode}:::${item.condition}`);
+      const pharmacy = targetPharmacy && (!pincodeFilter || targetPharmacy.pincode === item.pincode)
+        ? targetPharmacy
+        : pharmaciesByPincode.get(item.pincode);
+
+      const pharmacySupplyEstimate = pharmacy
+        ? estimatePharmacyDaysOfSupply(pharmacy.inventory || [], item.projectedSkuDemand || [])
+        : [];
+
+      return {
+        pincode: item.pincode,
+        condition: item.condition,
+        chatCount: item.chatCount,
+        consultationCount: item.consultationCount,
+        weightedScore: item.weightedScore,
+        anomalyScore: item.anomalyScore,
+        isSurge: item.isSurge,
+        severity: item.severity,
+        recommendedMedicines: item.recommendedMedicines,
+        prescribedMedicines: item.prescribedMedicines,
+        baseline: {
+          expected: item.baselineExpected,
+          ewmaMean: Number(bl?.ewmaMean || 0),
+          ewmaVariance: Number(bl?.ewmaVariance || 1.0),
+          effectiveStd: item.effectiveStd,
+          sampleDays: item.sampleDays,
+          baselineSource: item.baselineSource,
+          sensitivityMultiplier: item.sensitivityMultiplier,
+          feedbackStats: bl?.feedbackStats || item.feedbackStats,
+        },
+        projectedSkuDemand: item.projectedSkuDemand,
+        ...(pharmacy ? { pharmacyEmail: pharmacy.email, pharmacySupplyEstimate } : {}),
+        timestamp: item.timestamp,
+      };
+    });
+
+    return res.json({
+      success: true,
+      generatedAt: new Date().toISOString(),
+      windowHours,
+      methodology: {
+        anomalyModel: 'CDC_EARS_C2_POISSON_GAMMA',
+        demandProxy: 'DETERMINISTIC_REGIMEN_MULTIPLIER',
+        consultationWeight: 3.0,
+        chatWeight: 1.0,
+        syntheticExcluded: true,
+        posTelemetryAvailable: false,
+      },
+      totalMonitored: forecasts.length,
+      surgesDetected: forecasts.filter((f) => f.isSurge).length,
+      forecasts,
     });
   } catch (error) {
     return res.status(500).json({ error: error.message });

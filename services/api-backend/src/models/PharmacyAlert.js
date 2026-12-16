@@ -10,6 +10,13 @@ const pharmacyAlertSchema = new mongoose.Schema(
     severity: { type: String, enum: ['ELEVATED_SURGE', 'CRITICAL_SURGE'], default: 'ELEVATED_SURGE' },
     recommendedMedicines: { type: [String], default: [] },
     status: { type: String, enum: ['ACTIVE', 'RESOLVED', 'ACKNOWLEDGED'], default: 'ACTIVE' },
+    outcomeReason: {
+      type: String,
+      enum: ['CONFIRMED_SHORTAGE', 'RESTOCKED', 'ALREADY_SUFFICIENT', 'FALSE_ALARM', ''],
+      default: '',
+    },
+    resolvedAt: { type: Date, default: null },
+    isSynthetic: { type: Boolean, default: false, index: true },
     dispatchedToCount: { type: Number, default: 0 },
     createdAt: { type: Date, default: Date.now, index: true },
   },

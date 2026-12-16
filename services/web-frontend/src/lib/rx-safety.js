@@ -22,6 +22,7 @@ export const SCHEDULE_X_DRUGS = [
   'lorazepam',
   'clonazepam',
   'midazolam',
+  'nitrazepam',
   'zolpidem',
   'zopiclone',
   'phenobarbital',

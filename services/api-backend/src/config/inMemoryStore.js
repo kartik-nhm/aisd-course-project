@@ -16,9 +16,13 @@ function getByPath(obj, dotPath) {
   if (!dotPath.includes('.')) return obj[dotPath];
   const parts = dotPath.split('.');
   let cur = obj;
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i += 1) {
     if (cur === null || cur === undefined) return undefined;
-    cur = cur[part];
+    if (Array.isArray(cur)) {
+      const restPath = parts.slice(i).join('.');
+      return cur.map((el) => getByPath(el, restPath)).filter((v) => v !== undefined);
+    }
+    cur = cur[parts[i]];
   }
   return cur;
 }
@@ -225,7 +229,7 @@ function makeQuery(execFn) {
   return query;
 }
 
-const OPERATOR_KEYS = new Set(['$gt', '$gte', '$lt', '$lte', '$in', '$nin', '$ne', '$exists', '$regex', '$options']);
+const OPERATOR_KEYS = new Set(['$gt', '$gte', '$lt', '$lte', '$in', '$nin', '$ne', '$not', '$exists', '$regex', '$options']);
 
 class InMemoryCollection {
   constructor(name, initialData = []) {
@@ -267,6 +271,9 @@ class InMemoryCollection {
 
   _matchesValue(actual, val) {
     if (val instanceof RegExp) {
+      if (Array.isArray(actual)) {
+        return actual.some((el) => val.test(String(el ?? '')));
+      }
       return val.test(String(actual ?? ''));
     }
 
@@ -274,6 +281,18 @@ class InMemoryCollection {
       const keys = Object.keys(val);
       const hasOp = keys.some((k) => OPERATOR_KEYS.has(k));
       if (hasOp) {
+        if (val.$not !== undefined) {
+          return !this._matchesValue(actual, val.$not);
+        }
+        if (Array.isArray(actual)) {
+          if (val.$ne !== undefined) {
+            return !actual.some((el) => this._valuesEqual(el, val.$ne));
+          }
+          if (val.$nin !== undefined) {
+            return !actual.some((el) => val.$nin.some((t) => this._valuesEqual(el, t)));
+          }
+          return actual.some((el) => this._matchesValue(el, val));
+        }
         if (val.$exists !== undefined) {
           const exists = actual !== undefined && actual !== null;
           if (exists !== Boolean(val.$exists)) return false;
@@ -349,7 +368,27 @@ class InMemoryCollection {
     return seed;
   }
 
-  _applyUpdate(item, update = {}, isInsert = false) {
+  _matchArrayFilterElement(el, alias, arrayFilters = []) {
+    if (!Array.isArray(arrayFilters) || arrayFilters.length === 0) return false;
+    const prefix = `${alias}.`;
+    let matchedAnyRule = false;
+    for (const af of arrayFilters) {
+      if (!af || typeof af !== 'object') continue;
+      const subFilter = {};
+      for (const [k, v] of Object.entries(af)) {
+        if (k.startsWith(prefix)) {
+          subFilter[k.slice(prefix.length)] = v;
+        }
+      }
+      if (Object.keys(subFilter).length > 0) {
+        matchedAnyRule = true;
+        if (!this._matches(el, subFilter)) return false;
+      }
+    }
+    return matchedAnyRule;
+  }
+
+  _applyUpdate(item, update = {}, isInsert = false, options = {}) {
     if (!update || typeof update !== 'object') return item;
 
     const hasDollarOp = Object.keys(update).some((k) => k.startsWith('$'));
@@ -365,6 +404,19 @@ class InMemoryCollection {
     if (update.$set && typeof update.$set === 'object') {
       for (const [k, v] of Object.entries(update.$set)) {
         if (k === '_id') continue;
+        const posMatch = k.match(/^(.+?)\.\$\[([^\]]+)\]\.(.+)$/);
+        if (posMatch) {
+          const [, arrPath, alias, subField] = posMatch;
+          const arr = getByPath(item, arrPath);
+          if (Array.isArray(arr)) {
+            for (const el of arr) {
+              if (this._matchArrayFilterElement(el, alias, options.arrayFilters)) {
+                setByPath(el, subField, v);
+              }
+            }
+          }
+          continue;
+        }
         setByPath(item, k, v);
       }
     }
@@ -380,6 +432,20 @@ class InMemoryCollection {
 
     if (update.$inc && typeof update.$inc === 'object') {
       for (const [k, delta] of Object.entries(update.$inc)) {
+        const posMatch = k.match(/^(.+?)\.\$\[([^\]]+)\]\.(.+)$/);
+        if (posMatch) {
+          const [, arrPath, alias, subField] = posMatch;
+          const arr = getByPath(item, arrPath);
+          if (Array.isArray(arr)) {
+            for (const el of arr) {
+              if (this._matchArrayFilterElement(el, alias, options.arrayFilters)) {
+                const cur = Number(getByPath(el, subField) || 0);
+                setByPath(el, subField, cur + Number(delta || 0));
+              }
+            }
+          }
+          continue;
+        }
         const cur = Number(getByPath(item, k) || 0);
         setByPath(item, k, cur + Number(delta || 0));
       }
@@ -498,23 +564,23 @@ class InMemoryCollection {
     if (!item) {
       if (options.upsert) {
         const seed = this._extractEqualitySeed(filter);
-        this._applyUpdate(seed, update, true);
+        this._applyUpdate(seed, update, true, options);
         const created = await this.create(seed);
         return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1, upsertedId: created._id };
       }
       return { matchedCount: 0, modifiedCount: 0 };
     }
-    this._applyUpdate(item, update, false);
+    this._applyUpdate(item, update, false, options);
     return { matchedCount: 1, modifiedCount: 1 };
   }
 
-  async updateMany(filter, update, _options = {}) {
+  async updateMany(filter, update, options = {}) {
     let matchedCount = 0;
     let modifiedCount = 0;
     for (const item of this.data) {
       if (this._matches(item, filter)) {
         matchedCount += 1;
-        this._applyUpdate(item, update, false);
+        this._applyUpdate(item, update, false, options);
         modifiedCount += 1;
       }
     }
@@ -527,7 +593,7 @@ class InMemoryCollection {
       if (!item) {
         if (options.upsert) {
           const seed = this._extractEqualitySeed(filter);
-          this._applyUpdate(seed, update, true);
+          this._applyUpdate(seed, update, true, options);
           const created = await this.create(seed);
           return options.new === false || options.returnDocument === 'before' ? null : created;
         }
@@ -535,7 +601,7 @@ class InMemoryCollection {
       }
 
       const before = this._wrapDoc(item);
-      this._applyUpdate(item, update, false);
+      this._applyUpdate(item, update, false, options);
       if (options.new === false || options.returnDocument === 'before') {
         return before;
       }
@@ -860,6 +926,7 @@ const SEED_CONSULTATIONS = [
     meetingUuid: 'meet-demo-101',
     patient_phonenumber: '9876543210',
     doctor_email_id: 'dr.priya@telehealth.org',
+    pincode: '560001',
     doctorName: 'Dr. Priya Sharma, MD',
     doctorRegNumber: 'MCI-54812',
     clinicName: 'Apex Virtual Health Center',
@@ -943,6 +1010,8 @@ const collections = {
   otps: new InMemoryCollection('Otp', []),
   patientDocuments: new InMemoryCollection('PatientDocument', []),
   auditLogs: new InMemoryCollection('AuditLog', []),
+  surveillanceBaselines: new InMemoryCollection('SurveillanceBaseline', []),
+  inventoryMovements: new InMemoryCollection('InventoryMovement', []),
 };
 
 function getCollectionForModel(modelName) {
@@ -957,6 +1026,8 @@ function getCollectionForModel(modelName) {
     case 'Otp': return collections.otps;
     case 'PatientDocument': return collections.patientDocuments;
     case 'AuditLog': return collections.auditLogs;
+    case 'SurveillanceBaseline': return collections.surveillanceBaselines;
+    case 'InventoryMovement': return collections.inventoryMovements;
     default: {
       if (!collections[modelName]) {
         collections[modelName] = new InMemoryCollection(modelName, []);

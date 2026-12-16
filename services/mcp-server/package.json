@@ -1,0 +1,17 @@
+{
+  "name": "mcp-server",
+  "version": "1.0.0",
+  "description": "Hardened Model Context Protocol (MCP) Server for Smart Telehealth Platform",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "stdio": "node index.js --stdio"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "uuid": "^11.0.5"
+  }
+}
