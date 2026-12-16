@@ -33,5 +33,6 @@ module.exports = {
     RESEND_SENDER_EMAIL: process.env.RESEND_SENDER_EMAIL || 'alerts@telehealth.local',
     PHARMACY_SURGE_THRESHOLD: Number(process.env.PHARMACY_SURGE_THRESHOLD || 5),
     PHARMACY_SURGE_WINDOW_HOURS: Number(process.env.PHARMACY_SURGE_WINDOW_HOURS || 24),
+    PHARMACY_ALERT_NEIGHBOUR_REACH: String(process.env.PHARMACY_ALERT_NEIGHBOUR_REACH ?? 'true').trim().toLowerCase() !== 'false',
   },
 };
