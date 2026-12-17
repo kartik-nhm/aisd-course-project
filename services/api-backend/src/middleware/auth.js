@@ -16,12 +16,14 @@ const ROLE_CODES = {
   PATIENT: '01',
   DOCTOR: '02',
   PHARMACIST: '03',
+  ADMIN: '04',
 };
 
 const ROLE_CLAIMS = {
   [ROLE_CODES.PATIENT]: 'Patient',
   [ROLE_CODES.DOCTOR]: 'Doctor',
   [ROLE_CODES.PHARMACIST]: 'Pharmacist',
+  [ROLE_CODES.ADMIN]: 'Admin',
 };
 
 function normalizeRole(roleClaim) {
