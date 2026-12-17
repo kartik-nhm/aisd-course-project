@@ -174,7 +174,12 @@ export default function DoctorQueuePage() {
   const [partialNote, setPartialNote] = useState(null);
   const [isIssuingRx, setIsIssuingRx] = useState(false);
   const [rxError, setRxError] = useState(null);
+  // prescriptionIssued is true only when the server confirmed the signature (POST /:id/sign).
   const [prescriptionIssued, setPrescriptionIssued] = useState(false);
+  const [signedAt, setSignedAt] = useState(null);
+  const [signedConsultationId, setSignedConsultationId] = useState(null);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [rxNotice, setRxNotice] = useState(null);
 
   // Dynamic Allergy & Rx Safety State
   const [allergyAnalysis, setAllergyAnalysis] = useState({ hasConflict: false, criticalCount: 0, conflicts: [] });
@@ -200,6 +205,8 @@ export default function DoctorQueuePage() {
         triage,
         consultationId,
         prescriptionIssued,
+        signedAt,
+        signedConsultationId,
         meetingId,
       };
     }
@@ -211,6 +218,10 @@ export default function DoctorQueuePage() {
     setTriage(nextDraft.triage);
     setConsultationId(nextDraft.consultationId || null);
     setPrescriptionIssued(Boolean(nextDraft.prescriptionIssued));
+    setSignedAt(nextDraft.signedAt || null);
+    setSignedConsultationId(nextDraft.signedConsultationId || null);
+    setOverrideReason('');
+    setRxNotice(null);
     setMeetingId(nextDraft.meetingId || '');
     setAllergyOverrideChecked(false);
     setScribeError(null);
@@ -729,8 +740,27 @@ export default function DoctorQueuePage() {
     }));
   };
 
+  // The PDF needs the login token, so fetch it with authFetch and open a blob URL.
+  const openPrescriptionPdf = async (id) => {
+    const doFetch = authFetch || fetch;
+    const pdfRes = await doFetch(`${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${id}`);
+    if (!pdfRes.ok) throw new Error(`HTTP ${pdfRes.status}`);
+    const blobUrl = URL.createObjectURL(await pdfRes.blob());
+    const win = window.open(blobUrl, '_blank');
+    if (!win) {
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `Prescription-${id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  };
+
   const issuePrescription = async () => {
     setRxError(null);
+    setRxNotice(null);
     if (hasBlankOrInvalidRx) {
       setRxError('Please fix blank or invalid prescription items before signing.');
       return;
@@ -743,6 +773,12 @@ export default function DoctorQueuePage() {
       setRxError('Unresolved drug-allergy conflict detected. Substitute the drug or check the clinical override confirmation.');
       return;
     }
+    const useOverride = allergyAnalysis.hasConflict && allergyOverrideChecked;
+    if (useOverride && !overrideReason.trim()) {
+      setRxError('Type the clinical reason for overriding the allergy conflict. It is printed on the prescription.');
+      return;
+    }
+    if (!window.confirm('Sign and issue this prescription? It cannot be changed afterwards.')) return;
 
     setIsIssuingRx(true);
     try {
@@ -752,36 +788,68 @@ export default function DoctorQueuePage() {
         headers.Authorization = `Bearer ${token}`;
       }
 
+      // Editing a note that was already signed starts a new draft that amends it.
+      const amending = Boolean(consultationId) && consultationId === signedConsultationId;
+      const baseMeeting = meetingId || activePatient.meetingUuid || `meet-${Date.now()}`;
+
+      // 1. Save the current content as an unsigned draft.
       const res = await doFetch(`${BACKEND_BASE_URL}/api/consultation/save-note`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          consultationId: consultationId || undefined,
+          consultationId: amending ? undefined : consultationId || undefined,
           patientPhone: activePatient.phone,
           doctorEmail,
-          meetingUuid: meetingId || activePatient.meetingUuid || `meet-${Date.now()}`,
+          meetingUuid: amending ? `${baseMeeting}-amend-${Date.now()}` : baseMeeting,
           clinicalData,
           triage,
           transcript,
-          allergyOverride: allergyAnalysis.hasConflict ? allergyOverrideChecked : false,
+          patientAllergies: activePatient.allergies || '',
         }),
       });
-
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.success === false) {
-        throw new Error(data.error || `Failed to save prescription (HTTP ${res.status})`);
+        throw new Error(data.error || data.message || `Failed to save the draft (HTTP ${res.status})`);
+      }
+      const savedId = data.consultationId;
+      if (!savedId) throw new Error('The server did not return a consultation id.');
+      setConsultationId(savedId);
+
+      // 2. Sign. Only this call signs; the signature time is the server's.
+      const signRes = await doFetch(`${BACKEND_BASE_URL}/api/consultation/${savedId}/sign`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          patientAllergies: activePatient.allergies || '',
+          allergyOverride: useOverride,
+          overrideReason: useOverride ? overrideReason.trim() : undefined,
+        }),
+      });
+      const signData = await signRes.json().catch(() => ({}));
+      if (signRes.status === 409) {
+        throw new Error('This note is already signed. Edit it to start an amended draft.');
+      }
+      if (!signRes.ok || signData.success === false) {
+        const reasons = Array.isArray(signData.validation?.errors) ? ` ${signData.validation.errors.join(' ')}` : '';
+        throw new Error(`${signData.error || signData.message || `Signing failed (HTTP ${signRes.status})`}${reasons}`.trim());
+      }
+      if (signData.isSigned !== true || !signData.signedAt) {
+        throw new Error('The server did not confirm the signature. The note is still an unsigned draft.');
       }
 
-      const savedId = data.consultationId || consultationId;
-      if (savedId) setConsultationId(savedId);
+      setSignedAt(signData.signedAt);
+      setSignedConsultationId(savedId);
       setPrescriptionIssued(true);
+      setOverrideReason('');
 
-      if (savedId) {
-        window.open(`${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${savedId}`, '_blank');
+      try {
+        await openPrescriptionPdf(savedId);
+      } catch (pdfErr) {
+        setRxNotice(`Signed, but the PDF could not be opened (${pdfErr.message}). Download it again from Patient Records.`);
       }
     } catch (err) {
       setPrescriptionIssued(false);
-      setRxError(err.message || 'Could not save and issue prescription. Please retry.');
+      setRxError(err.message || 'Could not sign the prescription. It remains an unsigned draft.');
     } finally {
       setIsIssuingRx(false);
     }
@@ -1645,6 +1713,22 @@ export default function DoctorQueuePage() {
                         <strong>Clinical Override:</strong> I have evaluated the allergy risk, discussed alternatives with the patient, and accept clinical responsibility for issuing this prescription.
                       </span>
                     </label>
+                    {allergyOverrideChecked && (
+                      <div>
+                        <label htmlFor="allergy-override-reason" className="block text-[11px] text-rose-100 mb-1">
+                          Reason for override (required, printed on the prescription)
+                        </label>
+                        <textarea
+                          id="allergy-override-reason"
+                          value={overrideReason}
+                          onChange={(e) => setOverrideReason(e.target.value)}
+                          rows={2}
+                          maxLength={500}
+                          placeholder="For example: tolerated this drug before under supervision; no safe alternative"
+                          className="w-full rounded-lg bg-slate-950 border border-rose-500/40 text-rose-100 text-xs p-2 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200 text-xs flex items-center justify-between">
@@ -1813,21 +1897,40 @@ export default function DoctorQueuePage() {
                   </div>
                 </div>
 
-                {/* Digital Signature Block */}
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <FileCheck2 className="w-4 h-4 text-emerald-400" />
-                      Doctor Digital Signature Verified
+                {/* Signature status: shows only what the server confirmed */}
+                {prescriptionIssued && signedAt ? (
+                  <div className="p-4 rounded-xl bg-slate-950 border border-emerald-500/30 flex items-center justify-between" data-testid="signature-status-signed">
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <FileCheck2 className="w-4 h-4 text-emerald-400" />
+                        Signed by {doctorName}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                        {new Date(signedAt).toLocaleString()} · Reg: {doctorReg} · {activePatient.patientName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">This note is locked. Editing it starts a new amended draft.</div>
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
-                      {doctorName} · Reg: {doctorReg} · {activePatient.patientName}
+                    <div className="w-8 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                      <CheckCircle2 className="w-4 h-4" />
                     </div>
                   </div>
-                  <div className="w-8 h-8 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                    <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <div className="p-4 rounded-xl bg-slate-950 border border-amber-500/30 flex items-center justify-between" data-testid="signature-status-draft">
+                    <div>
+                      <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4" />
+                        Unsigned draft
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Not valid for dispensing until you sign. {activePatient.patientName}
+                      </div>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {rxNotice && (
+                  <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs">{rxNotice}</div>
+                )}
 
                 {rxError && (
                   <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
@@ -1841,7 +1944,7 @@ export default function DoctorQueuePage() {
                   {prescriptionIssued ? (
                     <div className="text-xs text-emerald-400 font-semibold flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" />
-                      Prescription signed, saved to EHR, and PDF compiled!
+                      Prescription signed and saved to the EHR.
                     </div>
                   ) : isPrescriptionBlocked ? (
                     <div className="text-xs text-amber-300 flex items-center gap-1.5">
@@ -1858,7 +1961,7 @@ export default function DoctorQueuePage() {
 
                   <button
                     type="button"
-                    disabled={isPrescriptionBlocked || isIssuingRx}
+                    disabled={isPrescriptionBlocked || isIssuingRx || prescriptionIssued}
                     onClick={issuePrescription}
                     data-agent-id="doctor.btn.sign-rx"
                     data-agent-action="sign-prescription"
@@ -1867,7 +1970,7 @@ export default function DoctorQueuePage() {
                     className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs shadow-lg shadow-emerald-600/20 flex items-center gap-2 transition"
                   >
                     {isIssuingRx ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                    {isIssuingRx ? 'Saving & Signing PDF...' : 'Sign & Issue Prescription (PDF)'}
+                    {isIssuingRx ? 'Saving and signing...' : prescriptionIssued ? 'Signed' : 'Sign & Issue Prescription (PDF)'}
                   </button>
                 </div>
               </div>

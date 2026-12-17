@@ -166,11 +166,29 @@ export default function PatientRecordsPage() {
     }
   };
 
-  const downloadPdf = (consultationId) => {
-    window.open(
-      `${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${encodeURIComponent(consultationId)}`,
-      '_blank'
-    );
+  // The PDF endpoint needs the login token, so fetch with authFetch and open a blob URL.
+  const downloadPdf = async (consultationId) => {
+    setError('');
+    try {
+      const res = await authFetch(
+        `${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${encodeURIComponent(consultationId)}`
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error || data?.message || 'Could not download the prescription');
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const win = window.open(url, '_blank');
+      if (!win) {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Prescription-${consultationId}.pdf`;
+        a.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   const [historyDownloading, setHistoryDownloading] = useState(false);
@@ -836,19 +854,25 @@ export default function PatientRecordsPage() {
                       Triage: {record.triage?.severity || 'Low'}
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={() => downloadPdf(record._id)}
-                      data-agent-id="records.btn.download-pdf"
-                      data-agent-entity-id={toAgentSlug(record._id || `rec-${index}`)}
-                      data-agent-action="download-pdf"
-                      data-agent-risk="read"
-                      data-agent-label={`Download Prescription PDF ${index + 1}`}
-                      className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow-lg shadow-purple-600/20 flex items-center gap-2 transition"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download Prescription (PDF)
-                    </button>
+                    {record.isSigned ? (
+                      <button
+                        type="button"
+                        onClick={() => downloadPdf(record._id)}
+                        data-agent-id="records.btn.download-pdf"
+                        data-agent-entity-id={toAgentSlug(record._id || `rec-${index}`)}
+                        data-agent-action="download-pdf"
+                        data-agent-risk="read"
+                        data-agent-label={`Download Prescription PDF ${index + 1}`}
+                        className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow-lg shadow-purple-600/20 flex items-center gap-2 transition"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download Prescription (PDF)
+                      </button>
+                    ) : (
+                      <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                        Awaiting doctor signature
+                      </span>
+                    )}
                   </div>
                 </div>
 
