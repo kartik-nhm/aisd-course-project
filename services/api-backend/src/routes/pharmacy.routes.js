@@ -305,7 +305,34 @@ function resolveTargetPharmacyEmail(req, res) {
 }
 
 /**
- * List registered pharmacies (optionally filtered by ?pincode=).
+ * What a caller may see of a pharmacy record.
+ * Everyone: name, address, phone, pincode (what is on the shop sign).
+ * A pharmacist additionally sees their own store's email, licence and alert setting.
+ * An administrator sees the full record. Stock levels are never listed here:
+ * a pharmacist reads their own stock through GET /inventory.
+ */
+function toVisiblePharmacy(pharmacy, auth) {
+  const role = String(auth?.role || '').toLowerCase();
+  if (role === 'admin') return pharmacy;
+  const visible = {
+    _id: pharmacy._id,
+    name: pharmacy.name,
+    address: pharmacy.address || '',
+    phone: pharmacy.phone,
+    pincode: pharmacy.pincode,
+  };
+  const authEmail = String(auth?.email || '').toLowerCase().trim();
+  if (role === 'pharmacist' && authEmail && String(pharmacy.email || '').toLowerCase() === authEmail) {
+    visible.email = pharmacy.email;
+    visible.licenseNumber = pharmacy.licenseNumber;
+    visible.alertNotificationsEnabled = pharmacy.alertNotificationsEnabled !== false;
+    visible.isOwnStore = true;
+  }
+  return visible;
+}
+
+/**
+ * List registered pharmacies (optionally filtered by ?pincode=). Fields depend on the caller.
  */
 router.get('/list', async (req, res) => {
   try {
@@ -313,7 +340,8 @@ router.get('/list', async (req, res) => {
     const filter = {};
     if (pincode) filter.pincode = String(pincode).trim();
     const pharmacies = await Pharmacy.find(filter).lean();
-    return res.json({ success: true, count: pharmacies.length, pharmacies });
+    const visible = pharmacies.map((p) => toVisiblePharmacy(p, req.auth));
+    return res.json({ success: true, count: visible.length, pharmacies: visible });
   } catch (error) {
     return res.status(500).json({ error: error.message });
   }

@@ -112,9 +112,11 @@ export default function PharmacyInventoryPage() {
   const loadPharmacies = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${BACKEND_BASE_URL}/api/pharmacy/list`);
+      // Signed-in pharmacists get their own store's email back; only stores with an email can be managed.
+      const res = await authFetch(`${BACKEND_BASE_URL}/api/pharmacy/list`);
       const data = await res.json();
-      const list = Array.isArray(data) ? data : data.pharmacies || data.stores || [];
+      const allStores = Array.isArray(data) ? data : data.pharmacies || data.stores || [];
+      const list = allStores.filter((p) => p.email);
       setPharmacies(list);
 
       setSelectedEmail((prev) => {
@@ -132,7 +134,7 @@ export default function PharmacyInventoryPage() {
     } finally {
       setLoading(false);
     }
-  }, [user?.email]);
+  }, [user?.email, authFetch]);
 
   const loadDeficitCheck = useCallback(async (email) => {
     if (!email) {
