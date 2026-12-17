@@ -141,7 +141,20 @@ async function run() {
     assert.deepStrictEqual(same.availability.map((a) => a.status), ['In stock', 'Low stock', 'Not listed']);
     assert.deepStrictEqual(near.availability.map((a) => a.status), ['Not listed', 'Not listed', 'Not listed'], 'expired batch ignored');
     assert(!JSON.stringify(withMeds.data).includes('"quantity"'));
-    console.log('  ok API: /nearby validation, ordering, availability, no private fields');
+
+    // Coordinate-based geolocation ranking (Indira Nagar coordinates 12.9784, 77.6408)
+    const badGeo = await get('/api/pharmacy/nearby?lat=999&lng=77.6');
+    assert.strictEqual(badGeo.status, 400);
+    const geoRes = await get('/api/pharmacy/nearby?lat=12.9784&lng=77.6408&pincode=560038&limit=3');
+    assert.strictEqual(geoRes.status, 200);
+    assert.strictEqual(geoRes.data.mode, 'geolocation');
+    assert.strictEqual(geoRes.data.pharmacies[0].name, 'Apollo Pharmacy Indira Nagar');
+    assert.strictEqual(geoRes.data.pharmacies[0].distanceKm, 0);
+    assert(typeof geoRes.data.pharmacies[1].distanceKm === 'number' && geoRes.data.pharmacies[1].distanceKm > 0);
+    for (const p of geoRes.data.pharmacies) {
+      for (const key of ['licenseNumber', 'email', 'inventory', 'quantity']) assert(!(key in p), `${key} must not be exposed in geo mode`);
+    }
+    console.log('  ok API: /nearby validation, ordering, geolocation distance, availability, no private fields');
 
     // 3. Alert reach
     const published = [];

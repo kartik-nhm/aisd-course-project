@@ -7,6 +7,10 @@ const pharmacySchema = new mongoose.Schema(
     phone: { type: String, required: true, trim: true },
     pincode: { type: String, required: true, trim: true, index: true },
     address: { type: String, default: '' },
+    location: {
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
+    },
     licenseNumber: { type: String, required: true, trim: true },
     alertNotificationsEnabled: { type: Boolean, default: true },
     inventory: [

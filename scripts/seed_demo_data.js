@@ -6,7 +6,11 @@
  * Does NOT seed chat query logs, alerts or surveillance baselines: made-up query counts would
  * feed real outbreak detection.
  *
- * Usage: npm run seed   (or: node scripts/seed_demo_data.js)
+ * Demo LOGIN ACCOUNTS (users) are skipped by default: their passwords are written in the public
+ * source code, so they must not exist in a real database. Pass --with-demo-users only for a
+ * private development database.
+ *
+ * Usage: npm run seed   (or: node scripts/seed_demo_data.js [--with-demo-users])
  */
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
@@ -39,13 +43,16 @@ async function main() {
   console.log(`Connected to database "${mongoose.connection.db.databaseName}".`);
 
   const counts = {
-    users: await upsertAll(User, collections.users.data, (d) => ({ email: d.email, role: d.role })),
+    ...(process.argv.includes('--with-demo-users')
+      ? { users: await upsertAll(User, collections.users.data, (d) => ({ email: d.email, role: d.role })) }
+      : {}),
     doctorProfiles: await upsertAll(DoctorProfile, collections.doctors.data, (d) => ({ email: d.email })),
     patients: await upsertAll(Patient, collections.patients.data, (d) => ({ phone: d.phone })),
     pharmacies: await upsertAll(Pharmacy, collections.pharmacies.data, (d) => ({ email: d.email })),
     consultations: await upsertAll(ConsultationSummary, collections.consultations.data, (d) => ({ meetingUuid: d.meetingUuid })),
   };
   for (const [name, n] of Object.entries(counts)) console.log(`  ${name}: ${n} upserted`);
+  if (!process.argv.includes('--with-demo-users')) console.log('  users: skipped (demo passwords are public; use --with-demo-users only on a private dev database)');
   console.log('  chat query logs, alerts, baselines: not seeded (real data only)');
 }
 

@@ -880,6 +880,7 @@ const SEED_PHARMACIES = [
     pincode: '560038',
     licenseNumber: 'KA-BLR-PH-2024-001',
     address: '100 Feet Road, Indira Nagar, Bengaluru',
+    location: { lat: 12.9784, lng: 77.6408 },
     alertNotificationsEnabled: true,
     inventory: [
       { medicineName: 'Paracetamol 650mg', quantity: 120, minimumRequired: 50, batchNumber: 'PCM-2026-A1', expiryDate: new Date('2027-08-31') },
@@ -895,6 +896,7 @@ const SEED_PHARMACIES = [
     pincode: '560034',
     licenseNumber: 'KA-BLR-PH-2024-002',
     address: '80 Feet Road, 4th Block, Koramangala, Bengaluru',
+    location: { lat: 12.9352, lng: 77.6245 },
     alertNotificationsEnabled: true,
     inventory: [
       { medicineName: 'Paracetamol 650mg', quantity: 90, minimumRequired: 40, batchNumber: 'PCM-2026-K1', expiryDate: new Date('2027-09-30') },
@@ -910,6 +912,7 @@ const SEED_PHARMACIES = [
     pincode: '560001',
     licenseNumber: 'KA-BLR-PH-2024-003',
     address: 'MG Road, Shivaji Nagar, Bengaluru',
+    location: { lat: 12.9756, lng: 77.6066 },
     alertNotificationsEnabled: true,
     inventory: [
       { medicineName: 'Paracetamol 650mg', quantity: 18, minimumRequired: 50, batchNumber: 'PCM-2026-M1', expiryDate: new Date('2027-07-31') },

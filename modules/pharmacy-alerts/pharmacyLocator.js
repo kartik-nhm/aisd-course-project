@@ -106,11 +106,98 @@ function selectNearbyAreaPharmacies(originPincode, pharmacies = []) {
     .map((entry) => entry.pharmacy);
 }
 
+const PINCODE_CENTROIDS = {
+  '560001': { lat: 12.9756, lng: 77.6066 },
+  '560034': { lat: 12.9352, lng: 77.6245 },
+  '560038': { lat: 12.9784, lng: 77.6408 },
+};
+
+function extractCoordinates(pharmacy) {
+  const lat = Number(pharmacy?.location?.lat ?? pharmacy?.lat ?? pharmacy?.latitude);
+  const lng = Number(pharmacy?.location?.lng ?? pharmacy?.lng ?? pharmacy?.longitude);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+    return { lat, lng };
+  }
+  const centroid = PINCODE_CENTROIDS[String(pharmacy?.pincode || '').trim()];
+  return centroid || null;
+}
+
+/**
+ * Great-circle Haversine distance in kilometers between two WGS-84 points.
+ */
+function haversineDistanceKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+/**
+ * Ranks pharmacies by real Haversine distance when coordinates exist, falling back to pincode proximity.
+ * @returns {Array<{ pharmacy: object, tier: number, tierLabel: string, distanceKm: number|null }>}
+ */
+function rankPharmaciesByCoordinates(originLat, originLng, pharmacies = [], { originPincode = '', limit } = {}) {
+  const lat = Number(originLat);
+  const lng = Number(originLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return [];
+  }
+
+  const cleanOriginPin = isValidPincode(originPincode) ? String(originPincode).trim() : '';
+  const ranked = [];
+
+  for (const pharmacy of pharmacies || []) {
+    const coords = extractCoordinates(pharmacy);
+    const distanceKm = coords
+      ? Math.round(haversineDistanceKm(lat, lng, coords.lat, coords.lng) * 10) / 10
+      : null;
+    const pinTier = cleanOriginPin ? getProximityTier(cleanOriginPin, pharmacy?.pincode) : null;
+
+    let tier = 3;
+    if (pinTier === 1 || (distanceKm !== null && distanceKm <= 3)) {
+      tier = 1;
+    } else if (pinTier === 2 || (distanceKm !== null && distanceKm <= 12)) {
+      tier = 2;
+    }
+
+    ranked.push({
+      pharmacy,
+      tier,
+      tierLabel: TIER_LABELS[tier],
+      distanceKm,
+      pincodeDifference: cleanOriginPin
+        ? Math.abs(Number(cleanOriginPin) - Number(String(pharmacy?.pincode || '0').trim() || 0))
+        : 0,
+    });
+  }
+
+  ranked.sort((x, y) => {
+    const dx = x.distanceKm === null ? Number.POSITIVE_INFINITY : x.distanceKm;
+    const dy = y.distanceKm === null ? Number.POSITIVE_INFINITY : y.distanceKm;
+    if (dx !== dy) return dx - dy;
+    return (
+      x.tier - y.tier ||
+      x.pincodeDifference - y.pincodeDifference ||
+      String(x.pharmacy.name || '').localeCompare(String(y.pharmacy.name || ''), 'en', { sensitivity: 'base' })
+    );
+  });
+
+  const max = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : null;
+  return max ? ranked.slice(0, max) : ranked;
+}
+
 module.exports = {
   TIER_LABELS,
   isValidPincode,
   getProximityTier,
   rankPharmaciesByPincode,
+  rankPharmaciesByCoordinates,
+  haversineDistanceKm,
   getMedicineAvailability,
   selectNearbyAreaPharmacies,
 };

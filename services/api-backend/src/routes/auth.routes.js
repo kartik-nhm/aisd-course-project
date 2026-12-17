@@ -139,6 +139,11 @@ async function createAccount(res, role, input) {
     return res.status(409).json({ error: 'An account with this phone number already exists' });
   }
 
+  // No invented values: a pharmacy record needs its real location and licence.
+  if (role === ROLE_CODES.PHARMACIST && (!input.pincode || !input.licenseNumber)) {
+    return res.status(400).json({ error: 'A pharmacist account needs a 6-digit pincode and a licence number.' });
+  }
+
   const user = await User.create({
     name: input.name,
     email: input.email,
@@ -167,8 +172,8 @@ async function createAccount(res, role, input) {
           name: user.name,
           email: user.email,
           phone: user.phone,
-          pincode: input.pincode || '560001',
-          licenseNumber: input.licenseNumber || `PHAR-REG-${Date.now().toString().slice(-6)}`,
+          pincode: input.pincode,
+          licenseNumber: input.licenseNumber,
         },
       },
       { upsert: true }

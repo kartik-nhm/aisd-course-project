@@ -32,6 +32,7 @@ const {
   estimatePharmacyDaysOfSupply,
   isValidPincode,
   rankPharmaciesByPincode,
+  rankPharmaciesByCoordinates,
   getMedicineAvailability,
 } = require('../../../../modules/pharmacy-alerts');
 
@@ -346,17 +347,46 @@ router.get('/list', async (req, res) => {
   }
 });
 
+async function reverseGeocodeCoordinates(lat, lng) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'SmartTelehealthPlatform/1.0' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { pincode: '', area: '' };
+
+    const data = await res.json().catch(() => null);
+    const addr = data?.address || {};
+    const rawPostcode = String(addr.postcode || '').replace(/\s+/g, '');
+    const pincodeMatch = rawPostcode.match(/\b\d{6}\b/);
+    const areaParts = [addr.suburb || addr.neighbourhood || addr.road, addr.city || addr.town || addr.state_district].filter(Boolean);
+    return {
+      pincode: pincodeMatch ? pincodeMatch[0] : '',
+      area: areaParts.slice(0, 2).join(', '),
+    };
+  } catch (_err) {
+    return { pincode: '', area: '' };
+  }
+}
+
 /**
- * Public pharmacy finder ranked by pincode proximity (no coordinates, so no distances).
+ * Public pharmacy finder ranked by browser coordinates (Haversine distance) or pincode proximity.
  * Same access level as GET /list (no auth required) so patients can use it.
- * Exposes only name, address, phone, pincode, tier and a coarse availability label per medicine.
+ * Exposes only name, address, phone, pincode, tier, optional distanceKm, and coarse availability label.
  */
 router.get('/nearby', async (req, res) => {
   try {
-    const pincode = String(req.query.pincode || '').trim();
-    if (!isValidPincode(pincode)) {
-      return res.status(400).json({ error: 'A valid 6-digit pincode is required' });
-    }
+    const rawLat = req.query.lat;
+    const rawLng = req.query.lng;
+    const hasLat = rawLat !== undefined && String(rawLat).trim() !== '';
+    const hasLng = rawLng !== undefined && String(rawLng).trim() !== '';
+    const rawPincode = String(req.query.pincode || '').trim();
 
     const medicines = String(req.query.medicines || '')
       .split(',')
@@ -366,11 +396,69 @@ router.get('/nearby', async (req, res) => {
 
     const parsedLimit = parseInt(req.query.limit, 10);
     const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 20;
+    const now = new Date();
+
+    if (hasLat || hasLng) {
+      const lat = Number(rawLat);
+      const lng = Number(rawLng);
+      if (!hasLat || !hasLng || !Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        return res.status(400).json({ error: 'Valid lat and lng coordinates are required' });
+      }
+
+      let resolvedPincode = isValidPincode(rawPincode) ? rawPincode : '';
+      let resolvedArea = '';
+      if (!resolvedPincode && process.env.NODE_ENV !== 'test') {
+        const geo = await reverseGeocodeCoordinates(lat, lng);
+        resolvedPincode = geo.pincode;
+        resolvedArea = geo.area;
+      }
+
+      const candidates = await Pharmacy.find({}).lean();
+      const ranked = rankPharmaciesByCoordinates(lat, lng, candidates, {
+        originPincode: resolvedPincode,
+        limit,
+      });
+
+      const pharmacies = ranked.map(({ pharmacy, tier, tierLabel, distanceKm }) => {
+        const entry = {
+          tier,
+          tierLabel,
+          name: pharmacy.name,
+          address: pharmacy.address || '',
+          phone: pharmacy.phone || '',
+          pincode: pharmacy.pincode,
+          ...(distanceKm !== null ? { distanceKm } : {}),
+        };
+        if (medicines.length) {
+          entry.availability = medicines.map((medicine) => ({
+            medicine,
+            status: getMedicineAvailability(pharmacy.inventory || [], medicine, now),
+          }));
+        }
+        return entry;
+      });
+
+      return res.json({
+        success: true,
+        mode: 'geolocation',
+        lat,
+        lng,
+        pincode: resolvedPincode || null,
+        resolvedArea: resolvedArea || null,
+        medicines,
+        count: pharmacies.length,
+        pharmacies,
+      });
+    }
+
+    const pincode = rawPincode;
+    if (!isValidPincode(pincode)) {
+      return res.status(400).json({ error: 'A valid 6-digit pincode or lat/lng coordinates are required' });
+    }
 
     const prefix = pincode.slice(0, 2);
     const candidates = await Pharmacy.find({ pincode: { $regex: `^${prefix}` } }).lean();
     const ranked = rankPharmaciesByPincode(pincode, candidates, { limit });
-    const now = new Date();
 
     const pharmacies = ranked.map(({ pharmacy, tier, tierLabel }) => {
       const entry = {
@@ -392,6 +480,7 @@ router.get('/nearby', async (req, res) => {
 
     return res.json({
       success: true,
+      mode: 'pincode',
       pincode,
       medicines,
       count: pharmacies.length,
@@ -978,7 +1067,7 @@ router.get('/alerts', requireAuth(['pharmacist', 'admin', 'doctor']), async (req
  */
 router.post('/register', requireAuth(['pharmacist', 'admin']), async (req, res) => {
   try {
-    const { name, email, phone, pincode, licenseNumber, address, inventory } = req.body;
+    const { name, email, phone, pincode, licenseNumber, address, inventory, location } = req.body;
     if (!name || !email || !pincode || !licenseNumber) {
       return res.status(400).json({ error: 'Missing required pharmacy fields' });
     }
@@ -987,6 +1076,18 @@ router.post('/register', requireAuth(['pharmacist', 'admin']), async (req, res) 
     if (req.auth && req.auth.role === 'pharmacist' && req.auth.email && normalizedEmail !== req.auth.email.toLowerCase()) {
       return res.status(403).json({ message: 'Forbidden: Pharmacists can only update their own pharmacy registration' });
     }
+
+    const parsedLat = Number(location?.lat ?? req.body?.lat);
+    const parsedLng = Number(location?.lng ?? req.body?.lng);
+    const validLocation =
+      Number.isFinite(parsedLat) &&
+      Number.isFinite(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180
+        ? { lat: parsedLat, lng: parsedLng }
+        : null;
 
     const updated = await Pharmacy.findOneAndUpdate(
       { email: normalizedEmail },
@@ -997,6 +1098,7 @@ router.post('/register', requireAuth(['pharmacist', 'admin']), async (req, res) 
           pincode: String(pincode).trim(),
           licenseNumber,
           address: address || '',
+          ...(validLocation ? { location: validLocation } : {}),
           ...(inventory ? { inventory } : {}),
         },
       },
