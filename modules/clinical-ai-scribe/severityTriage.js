@@ -7,8 +7,13 @@
  */
 
 const { fetchWithTimeout } = require('./speechToText');
+const { parseVitals } = require('./entityExtractor');
+
+const UNASSESSED_RATIONALE = 'Not assessed automatically. The doctor must set the urgency.';
+const unassessed = () => ({ severity: SEVERITY_LEVELS.UNASSESSED, rationale: UNASSESSED_RATIONALE, recommendedUrgencyHours: null, source: 'rule-based', needsReview: true });
 
 const SEVERITY_LEVELS = {
+  UNASSESSED: 'Unassessed', // Automatic assessment not possible; the doctor must set the urgency
   LOW: 'Low',           // Minor ailments (cold, mild headache, simple abrasions)
   MEDIUM: 'Medium',     // Non-urgent conditions (rashes, controlled chronic issues, moderate aches)
   HIGH: 'High',         // Urgent conditions requiring prompt attention (high fever with confusion, suspected fractures, persistent vomiting)
@@ -23,9 +28,10 @@ You are a clinical triage decision system. Categorize the severity of this medic
 - "Critical": Life-threatening medical emergencies needing immediate hospital emergency room intervention (e.g. acute chest pain, facial drooping/stroke signs, severe anaphylaxis, cyanosis/unresponsive).
 
 Rules:
+0. Base the answer ONLY on what the transcript states. If it does not give enough information to judge, return "Unassessed". Never assume or invent vitals.
 1. Err on the side of caution. Only classify as 'High' or 'Critical' if clear indicators exist.
 2. Return ONLY a single JSON object in this format:
-{"severity": "Low" | "Medium" | "High" | "Critical", "rationale": "One sentence clinical reasoning", "recommendedUrgencyHours": number}
+{"severity": "Unassessed" | "Low" | "Medium" | "High" | "Critical", "rationale": "One sentence clinical reasoning", "recommendedUrgencyHours": number}
 `;
 
 function parseTriageJson(text) {
@@ -33,54 +39,79 @@ function parseTriageJson(text) {
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start < 0 || end <= start) {
-    return { severity: SEVERITY_LEVELS.MEDIUM, rationale: 'Standard clinical evaluation', recommendedUrgencyHours: 24 };
+    return { severity: SEVERITY_LEVELS.UNASSESSED, rationale: UNASSESSED_RATIONALE, recommendedUrgencyHours: null };
   }
   try {
     return JSON.parse(raw.slice(start, end + 1));
   } catch (_e) {
-    return { severity: SEVERITY_LEVELS.MEDIUM, rationale: 'Parsing fallback', recommendedUrgencyHours: 24 };
+    return { severity: SEVERITY_LEVELS.UNASSESSED, rationale: UNASSESSED_RATIONALE, recommendedUrgencyHours: null };
   }
 }
 
+const NEGATION = /\b(no|not|never|denies|denied|without|nor|neither|negative for)\b/i;
+
+function mentioned(text, re) {
+  const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
+  const g = new RegExp(re.source, flags);
+  let m;
+  while ((m = g.exec(text))) {
+    const sentStart = Math.max(text.lastIndexOf('.', m.index), text.lastIndexOf('\n', m.index), text.lastIndexOf(';', m.index));
+    const clause = text.slice(sentStart + 1, m.index);
+    if (!NEGATION.test(clause.split(/\bbut\b|\bhowever\b/i).pop())) return true;
+  }
+  return false;
+}
+
 /**
- * Heuristic clinical triage based on vitals and symptoms
+ * Rule-based triage. Only escalates on stated danger signs. It never reports a
+ * reassuring result: when nothing alarming is stated it returns 'Unassessed'
+ * so the doctor must set the urgency.
  */
 function heuristicTriage(data) {
   const text = typeof data === 'string' ? data : JSON.stringify(data || '');
-
-  // Critical indicators
-  if (/chest pain|unresponsive|stroke|facial drooping|severe hemorrhage|cardiac arrest|cyanosis|anaphylaxis/i.test(text)) {
-    return {
-      severity: SEVERITY_LEVELS.CRITICAL,
-      rationale: 'Severe emergency symptoms requiring immediate emergency hospital evaluation.',
-      recommendedUrgencyHours: 1,
-    };
-  }
-
-  // High indicators: SpO2 < 93% or temp >= 103F or dengue or platelet or bleeding or severe asthma
-  if (/spo2.*?(?:8\d|9[0-2])%|temperature.*?(?:10[3-6]|107)|103|104|dengue|platelet|disorientation|bleeding|severe wheezing|asthma attack/i.test(text)) {
-    return {
-      severity: SEVERITY_LEVELS.HIGH,
-      rationale: 'Abnormal vitals or acute severe symptoms requiring prompt in-person clinical attention within 4 hours.',
-      recommendedUrgencyHours: 4,
-    };
-  }
-
-  // Medium indicators: fever, bronchitis, severe cough
-  if (/fever|cough|bronchitis|vomiting|infection/i.test(text)) {
-    return {
-      severity: SEVERITY_LEVELS.MEDIUM,
-      rationale: 'Active symptomatic infection with stable hemodynamic markers; routine medical monitoring.',
-      recommendedUrgencyHours: 24,
-    };
-  }
-
-  // Default Low
-  return {
-    severity: SEVERITY_LEVELS.LOW,
-    rationale: 'Mild localized symptoms with reassuring physiological vitals.',
-    recommendedUrgencyHours: 48,
+  const reasons = [];
+  let level = null;
+  const raise = (lvl, why) => {
+    reasons.push(why);
+    const rank = { High: 1, Critical: 2 };
+    if (!level || rank[lvl] > rank[level]) level = lvl;
   };
+
+  if (mentioned(text, /chest pain|chest tightness|crushing chest/i)) raise('Critical', 'chest pain');
+  if (mentioned(text, /unresponsive|unconscious\w*|passed out|loss of consciousness|not responding/i)) raise('Critical', 'unconsciousness');
+  if (mentioned(text, /seizures?|convulsions?|fitting/i)) raise('Critical', 'seizure');
+  if (mentioned(text, /stroke|facial drooping|face drooping|slurred speech|sudden weakness/i)) raise('Critical', 'stroke signs');
+  if (mentioned(text, /severe (?:bleeding|hemorrhage|haemorrhage)|heavy bleeding|cardiac arrest|cyanosis|anaphylaxis|blue lips/i)) raise('Critical', 'life-threatening emergency sign');
+  if (mentioned(text, /shortness of breath|breathlessness|difficulty breathing|trouble breathing|cannot breathe|can'?t breathe|gasping/i)) raise('High', 'breathlessness');
+  if (mentioned(text, /bleeding|hemorrhage|haemorrhage|vomiting blood|blood in (?:stool|urine)|coughing (?:up )?blood/i)) raise('High', 'bleeding');
+  if (mentioned(text, /disorientation|confusion|confused|severe wheezing|asthma attack|dengue|platelet/i)) raise('High', 'acute severe symptom');
+
+  const v = parseVitals(text);
+  if (v.bloodPressure) {
+    const [sys, dia] = v.bloodPressure.replace(/\s*mmHg/i, '').split('/').map(Number);
+    if (sys > 180 || dia > 120) raise('Critical', `blood pressure ${v.bloodPressure}`);
+  }
+  if (v.spo2) {
+    const n = parseInt(v.spo2, 10);
+    if (n < 90) raise('Critical', `SpO2 ${v.spo2}`);
+    else if (n < 92) raise('High', `SpO2 ${v.spo2}`);
+  }
+  if (v.temperature) {
+    const n = parseFloat(v.temperature);
+    const isF = /(?:f|fahrenheit)$/i.test(v.temperature.trim());
+    if ((isF && n >= 103) || (!isF && n >= 39.4)) raise('High', `temperature ${v.temperature}`);
+  }
+
+  if (level) {
+    return {
+      severity: level,
+      rationale: `Danger sign stated in the consultation (${[...new Set(reasons)].join(', ')}). Needs prompt clinical review; the doctor must confirm.`,
+      recommendedUrgencyHours: level === 'Critical' ? 1 : 4,
+      source: 'rule-based',
+      needsReview: true,
+    };
+  }
+  return unassessed();
 }
 
 async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
@@ -112,12 +143,14 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
     const parsed = parseTriageJson(raw);
     const validSeverity = Object.values(SEVERITY_LEVELS).includes(parsed.severity)
       ? parsed.severity
-      : SEVERITY_LEVELS.MEDIUM;
+      : SEVERITY_LEVELS.UNASSESSED;
 
     return {
       severity: validSeverity,
-      rationale: parsed.rationale || 'Clinical review completed by Qwen NLU',
-      recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : 24),
+      rationale: parsed.rationale || UNASSESSED_RATIONALE,
+      recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : null),
+      source: 'llm',
+      needsReview: true,
     };
   } catch (_e) {
     return null;
@@ -194,12 +227,14 @@ async function classifyConsultationSeverity(input, apiKeyArg, modelArg = 'gemini
 
         const validSeverity = Object.values(SEVERITY_LEVELS).includes(parsed.severity)
           ? parsed.severity
-          : SEVERITY_LEVELS.MEDIUM;
+          : SEVERITY_LEVELS.UNASSESSED;
 
         return {
           severity: validSeverity,
-          rationale: parsed.rationale || 'Clinical review completed',
-          recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : 24),
+          rationale: parsed.rationale || UNASSESSED_RATIONALE,
+          recommendedUrgencyHours: parsed.recommendedUrgencyHours || (validSeverity === 'Critical' ? 1 : validSeverity === 'High' ? 4 : null),
+          source: 'llm',
+          needsReview: true,
         };
       }
     } catch (_geminiErr) {}
@@ -213,4 +248,5 @@ module.exports = {
   classifyConsultationSeverity,
   heuristicTriage,
   SEVERITY_LEVELS,
+  UNASSESSED_RATIONALE,
 };

@@ -52,7 +52,7 @@ console.log('✓ sanitizePrescriptionItems successfully parsed strings and struc
 console.log('\n--- Testing Module 2: Clinical AI Scribe & Triage ---');
 const { normalizeClinicalData, SEVERITY_LEVELS } = require('../modules/clinical-ai-scribe');
 
-assert.deepStrictEqual(Object.values(SEVERITY_LEVELS), ['Low', 'Medium', 'High', 'Critical']);
+assert.deepStrictEqual(Object.values(SEVERITY_LEVELS), ['Unassessed', 'Low', 'Medium', 'High', 'Critical']);
 const sampleRaw = {
   symptoms: ['High fever', 'Severe headache'],
   diagnosis: ['Viral syndrome'],

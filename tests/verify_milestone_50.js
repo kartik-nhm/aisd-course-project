@@ -90,7 +90,7 @@ async function runMilestoneVerification() {
   assert(extracted.prescription.length >= 2, 'Prescription items extracted');
 
   const triageResult = await classifyConsultationSeverity(extracted);
-  assert(['Low', 'Medium', 'High', 'Critical'].includes(triageResult.severity), 'Valid 4-tier triage level');
+  assert(['Unassessed', 'Low', 'Medium', 'High', 'Critical'].includes(triageResult.severity), 'Valid triage level');
   console.log(`  ✔ Extracted vitals: BP ${extracted.vitals.bloodPressure}, Temp ${extracted.vitals.temperature}, SpO2 ${extracted.vitals.spo2}`);
   console.log(`  ✔ Classified Severity: "${triageResult.severity}" (${triageResult.recommendedUrgencyHours}h urgency)`);
   console.log('  ✔ Ambient clinical AI scribe & triage pipeline verified.\n');
