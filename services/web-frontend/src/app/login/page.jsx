@@ -197,12 +197,13 @@ export default function LoginPage() {
             {activeTab === 'password' ? (
               <form onSubmit={handlePasswordLogin} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="login-email" className="block text-xs font-medium text-slate-300 mb-1.5">
                     Email Address
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
+                      id="login-email"
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -214,12 +215,13 @@ export default function LoginPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="login-password" className="block text-xs font-medium text-slate-300 mb-1.5">
                     Password
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
+                      id="login-password"
                       type="password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
@@ -231,10 +233,11 @@ export default function LoginPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="login-role" className="block text-xs font-medium text-slate-300 mb-1.5">
                     Account Role <span className="text-slate-500">(optional)</span>
                   </label>
                   <select
+                    id="login-role"
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
@@ -275,11 +278,12 @@ export default function LoginPage() {
                 )}
 
                 <form onSubmit={handleSendOtp} className="space-y-3">
-                  <label className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="otp-email" className="block text-xs font-medium text-slate-300">
                     Registered Email
                   </label>
                   <div className="flex gap-2">
                     <input
+                      id="otp-email"
                       type="email"
                       value={otpEmail}
                       onChange={(e) => setOtpEmail(e.target.value)}
@@ -298,13 +302,14 @@ export default function LoginPage() {
                 </form>
 
                 <form onSubmit={handleVerifyOtp} className="space-y-3 pt-2 border-t border-slate-800">
-                  <label className="block text-xs font-medium text-slate-300">
+                  <label htmlFor="otp-code" className="block text-xs font-medium text-slate-300">
                     6-Digit Verification Code
                   </label>
                   <div className="flex gap-2">
                     <div className="relative flex-1">
                       <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
+                        id="otp-code"
                         type="text"
                         value={otpCode}
                         onChange={(e) => setOtpCode(e.target.value)}
