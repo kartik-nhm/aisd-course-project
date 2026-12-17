@@ -24,6 +24,7 @@ import {
 import Link from 'next/link';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useCopilot } from '@/lib/copilot-context';
+import { useAuth } from '@/lib/auth-context';
 import { useVacpEntity, useVacpState, useVacpAction } from '@/lib/vacp/VacpProvider';
 
 /* ─── Tiny markdown-to-JSX renderer for inline text ─── */
@@ -314,8 +315,56 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
           )}
         </div>
 
+        {/* Self-harm crisis banner: caring, with helplines instead of ambulance buttons */}
+        {message.isCrisis && (
+          <div className="mb-3 p-3.5 rounded-xl bg-indigo-950/90 border-2 border-indigo-400 text-indigo-100 shadow-lg space-y-2.5">
+            <div className="text-xs font-extrabold tracking-wide text-indigo-200 uppercase">
+              You are not alone. Support is available right now
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="tel:14416"
+                className="px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                Call Tele-MANAS 14416
+              </a>
+              <a
+                href="tel:18008914416"
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                1-800-891-4416
+              </a>
+              <a
+                href="tel:112"
+                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                Call 112 Emergency
+              </a>
+            </div>
+          </div>
+        )}
+
+        {/* "See a doctor today" banner for urgent but non-emergency red flags */}
+        {message.isUrgent && !isEmergencyMsg && (
+          <div className="mb-3 p-3.5 rounded-xl bg-amber-950/80 border-2 border-amber-500 text-amber-100 shadow-lg space-y-2.5">
+            <div className="text-xs font-extrabold tracking-wide text-amber-200 uppercase">
+              Please see a doctor today
+            </div>
+            <Link
+              href="/patient/consultation"
+              className="inline-flex px-3 py-1.5 rounded-lg bg-white text-amber-900 hover:bg-amber-100 text-xs font-bold items-center gap-1.5 transition"
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              Book a Consultation
+            </Link>
+          </div>
+        )}
+
         {/* High-Contrast Crimson Emergency Intercept Banner */}
-        {isEmergencyMsg && (
+        {isEmergencyMsg && !message.isCrisis && (
           <div className="mb-3 p-3.5 rounded-xl bg-rose-950/90 border-2 border-rose-500 text-rose-100 shadow-lg space-y-2.5">
             <div className="flex items-start gap-2.5">
               <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5 animate-pulse" />
@@ -543,6 +592,7 @@ function TypingIndicator() {
 /* ─── Main Page ─── */
 export default function MultilingualChatPage() {
   const { registerTool } = useCopilot();
+  const { authFetch } = useAuth() || {};
   const [messages, setMessages] = useState([
     {
       id: 'm-init',
@@ -767,17 +817,25 @@ export default function MultilingualChatPage() {
     setLoading(true);
 
     try {
-      const res = await fetch(`${BACKEND_BASE_URL}/api/chat/message`, {
+      // Signed-in patients send their token so their report counts toward outbreak surveillance.
+      // Anonymous visitors still get answers; the server does not count them.
+      const requestInit = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: query,
           pincode,
-          userId: 'patient-web',
           sessionId: sessionIdRef.current,
           history: historyPayload,
         }),
-      });
+      };
+      let res = authFetch
+        ? await authFetch('/api/chat/message', requestInit)
+        : await fetch(`${BACKEND_BASE_URL}/api/chat/message`, requestInit);
+      if (res.status === 401) {
+        // Stale or expired token: retry anonymously so the user still gets an answer.
+        res = await fetch(`${BACKEND_BASE_URL}/api/chat/message`, requestInit);
+      }
 
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
@@ -808,6 +866,9 @@ export default function MultilingualChatPage() {
         detectedCondition: condSlug,
         intent: data.intent || (condSlug === 'clarification_needed' ? 'clarification_needed' : 'clinical_triage'),
         isEmergency,
+        isCrisis: Boolean(data.isCrisis),
+        isUrgent: Boolean(data.isUrgent),
+        helplines: Array.isArray(data.helplines) ? data.helplines : null,
         redFlagsPresent: Boolean(data.redFlagsPresent || data.rag_telemetry?.clinicalExtraction?.red_flags_present),
         isVernacular: data.isVernacular,
         isOffline: false,

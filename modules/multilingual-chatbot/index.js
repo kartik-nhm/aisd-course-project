@@ -14,6 +14,7 @@ const {
   semanticFallbackMatcher,
   detectEmergencyIndicators,
 } = require('./vectorRAGEngine');
+const { detectRedFlags } = require('./redFlags');
 
 module.exports = {
   CLINICAL_KNOWLEDGE_BASE,
@@ -25,4 +26,5 @@ module.exports = {
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
   detectEmergencyIndicators,
+  detectRedFlags,
 };

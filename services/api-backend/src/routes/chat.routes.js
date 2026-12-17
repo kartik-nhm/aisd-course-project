@@ -23,38 +23,37 @@ const {
   buildSafeClinicalPayload,
   semanticFallbackMatcher,
 } = require('../../../../modules/multilingual-chatbot');
+const { detectRedFlags, toChatFields } = require('../../../../modules/multilingual-chatbot/redFlags');
 const { env } = require('../config/env');
 const { attachAuth, requireAuth } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/rateLimit');
 const { searchKnowledge } = require('../../../../modules/medical-knowledge');
 const { dispatchDeduplicatedSurgeAlerts } = require('./pharmacy.routes');
 
 const router = express.Router();
 router.use(attachAuth);
 
-function computeDailySurveillanceHash(req, explicitUserId) {
+/**
+ * Surveillance identity comes ONLY from the verified JWT subject of a signed-in patient.
+ * It is never taken from a client-supplied userId, sessionId, IP address or User-Agent, so
+ * anonymous or spoofed requests cannot add to outbreak counts. Returns null when the
+ * request is not from a signed-in patient (the query is then answered but not logged).
+ */
+function computeDailySurveillanceHash(req) {
+  if (!req.auth?.subject || req.auth.role !== 'patient') return null;
   const dayBucket = new Date().toISOString().slice(0, 10);
-  const cleanedExplicit = String(explicitUserId || '').trim();
-  const isStaticDefault = !cleanedExplicit || ['patient-web', 'anonymous', 'guest'].includes(cleanedExplicit.toLowerCase());
-
-  let rawIdentity;
-  if (req.auth?.subject) {
-    rawIdentity = `auth:${req.auth.subject}`;
-  } else if (!isStaticDefault) {
-    rawIdentity = `user:${cleanedExplicit}`;
-  } else if (req.body?.sessionId) {
-    rawIdentity = `session:${String(req.body.sessionId).trim()}`;
-  } else {
-    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    const ua = req.headers['user-agent'] || 'unknown';
-    rawIdentity = `anon:${ip}|${ua}`;
-  }
-
   return crypto
     .createHmac('sha256', `${env.SURVEILLANCE_SALT_SECRET}:${dayBucket}`)
-    .update(rawIdentity)
+    .update(`auth:${req.auth.subject}`)
     .digest('hex')
     .slice(0, 32);
 }
+
+const chatMessageLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: 'Too many messages. Please wait a minute and try again.',
+});
 
 const MAX_SESSION_CACHE = 500;
 const MAX_HISTORY_TURNS = 6;
@@ -97,6 +96,13 @@ function appendSessionHistory(sessionId, userMessage, assistantReply) {
 function detectLanguageAndScript(text) {
   const lower = String(text || '').toLowerCase();
 
+  if (/[\u0900-\u097f]/.test(lower)) {
+    return { language: 'Hindi (Devanagari)', script: 'Devanagari', isVernacular: true };
+  }
+  if (/[\u0c80-\u0cff]/.test(lower)) {
+    return { language: 'Kannada (script)', script: 'Kannada', isVernacular: true };
+  }
+
   const hasWord = (kwList, str) =>
     kwList.some((k) => new RegExp('(^|[^a-zA-Z0-9])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-zA-Z0-9]|$)', 'i').test(str));
 
@@ -104,7 +110,8 @@ function detectLanguageAndScript(text) {
     'mujhe', 'humko', 'mera', 'meri', 'mere', 'bukhar', 'jwar', 'sar dard', 'sir dard', 'dard',
     'sar', 'sir', 'sardard', 'gale', 'khansi', 'dawa', 'dawakhana', 'din se', 'tez', 'chhati',
     'pet', 'ulti', 'chakkar', 'khana', 'pina', 'pani', 'dast', 'saas', 'kamzori', 'susthu', 'badan',
-    'kamar', 'kya', 'kaise', 'theek', 'karna', 'kripya', 'masik',
+    'kamar', 'kya', 'kaise', 'theek', 'karna', 'kripya', 'masik', 'seene', 'saans', 'zeher', 'bacche', 'bachcha',
+    'jhatke', 'khoon', 'marna', 'khudkushi',
   ];
   const hasHindiWord = hasWord(hindiKeywords, lower);
 
@@ -317,12 +324,11 @@ Return ONLY raw JSON, with no markdown code blocks.`;
  * Handles patient queries, provides conversational clinical guidance, logs to ChatQueryLog,
  * and triggers proactive deduplicated pharmacy surge surveillance.
  */
-router.post('/message', async (req, res) => {
+router.post('/message', chatMessageLimiter, async (req, res) => {
   try {
     const {
       message,
       pincode: clientPincode,
-      userId: rawUserId,
       language: forcedLang,
       history: providedHistory,
       sessionId,
@@ -338,7 +344,50 @@ router.post('/message', async (req, res) => {
     const rawPincode = String(clientPincode || extractPincode(message, '')).trim();
     const pincode = /^[1-9][0-9]{5}$/.test(rawPincode) ? rawPincode : '';
     const langKey = activeLang.includes('Hindi') ? 'hi' : activeLang.includes('Kannada') ? 'kn' : 'en';
+    const redFlag = detectRedFlags(message, { langKey });
     const conversationHistory = getSessionHistory(sessionId, providedHistory);
+
+    // 0. Deterministic red-flag / crisis gate: runs before the LLM and local fallback and overrides them.
+    // Never logged for outbreak surveillance (no query text is stored).
+    if (redFlag) {
+      const fields = toChatFields(redFlag);
+      if (sessionId && !redFlag.isCrisis) {
+        appendSessionHistory(sessionId, message.trim(), fields.narrative);
+      }
+      return res.json({
+        success: true,
+        intent: 'clinical_triage',
+        sources: [],
+        isEmergency: fields.isEmergency,
+        isCrisis: fields.isCrisis,
+        isUrgent: fields.isUrgent,
+        emergencyNumbers: fields.emergencyNumbers,
+        helplines: fields.helplines,
+        consultationLink: fields.consultationLink,
+        redFlagsPresent: true,
+        redFlagCategory: fields.redFlagCategory,
+        redFlagEvidence: fields.redFlagEvidence,
+        answer: fields.narrative,
+        condition_title: fields.condition_title,
+        condition: fields.condition,
+        detected_condition: fields.condition,
+        sections: fields.sections,
+        otcMedicines: [],
+        followUps: fields.followUps,
+        rag_telemetry: {
+          isRagRetrieved: false,
+          similarityScore: null,
+          contextSource: 'Deterministic red-flag safety rules',
+        },
+        disclaimer: STATUTORY_DISCLAIMER,
+        detected_language: activeLang,
+        detected_script: detectedScript,
+        isVernacular,
+        pincode,
+        surgeAlertCreated: false,
+        alertDetails: null,
+      });
+    }
 
     // 1. Neural NLU & Triage Parser (Qwen3.8-27B Structured JSON)
     let llmParsed = await parseClinicalQueryWithQwen(message, activeLang, conversationHistory);
@@ -416,10 +465,11 @@ router.post('/message', async (req, res) => {
       : resolveSurveillanceCondition(condition, message);
     const isSurveillanceEligible =
       !isNonClinicalIntake && clinicalResult.surveillanceEligible !== false && isCommunicable(normalizedCondition);
-    const surveillanceUserHash = computeDailySurveillanceHash(req, rawUserId);
+    // Only signed-in patients count toward outbreak surveillance; anonymous queries are answered but not logged.
+    const surveillanceUserHash = computeDailySurveillanceHash(req);
 
     // Skip ChatQueryLog for greetings, clarification prompts, and queries with no pincode
-    if (!isNonClinicalIntake && pincode) {
+    if (!isNonClinicalIntake && pincode && surveillanceUserHash) {
       try {
         await ChatQueryLog.create({
           queryText: message.trim(),
@@ -440,7 +490,7 @@ router.post('/message', async (req, res) => {
     let surgeAlertCreated = false;
     let alertDetails = null;
 
-    if (isSurveillanceEligible && pincode) {
+    if (isSurveillanceEligible && pincode && surveillanceUserHash) {
       try {
         const alerts = await detectSurges({
           ChatQueryLog,
