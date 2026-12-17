@@ -1,47 +1,59 @@
 /**
- * Database Preload and Verification Script
- * Validates and displays the pre-seeded demo dataset across doctors, patients,
- * pharmacies, historical consultations, and surge trigger logs.
+ * Seeds the demo accounts and reference data into the MongoDB database in MONGO_URI.
+ *
+ * Writes: users, doctor profiles, patients, pharmacies (with stock) and the sample consultation.
+ * Upserts by natural key, so running it again updates rather than duplicates. Deletes nothing.
+ * Does NOT seed chat query logs, alerts or surveillance baselines: made-up query counts would
+ * feed real outbreak detection.
+ *
+ * Usage: npm run seed   (or: node scripts/seed_demo_data.js)
  */
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+const mongoose = require('mongoose');
 
 const { collections } = require('../services/api-backend/src/config/inMemoryStore');
+const User = require('../services/api-backend/src/models/User');
+const DoctorProfile = require('../services/api-backend/src/models/DoctorProfile');
+const Patient = require('../services/api-backend/src/models/Patient');
+const Pharmacy = require('../services/api-backend/src/models/Pharmacy');
+const ConsultationSummary = require('../services/api-backend/src/models/ConsultationSummary');
 
-console.log('================================================================');
-console.log('       SMART TELEHEALTH PLATFORM - PRELOADED DEMO DATASET       ');
-console.log('================================================================\n');
+const withoutId = ({ _id, ...rest }) => rest;
+const hideCredentials = (s) => String(s).replace(/(mongodb(\+srv)?:\/\/)[^@/]+@/g, '$1<hidden>@');
 
-console.log('👨‍⚕️ Registered Doctors (Module 1 & 2):');
-for (const doc of collections.doctors.data) {
-  console.log(`  • ${doc.name} (${doc.specialty})`);
-  console.log(`    Email: ${doc.email} | Reg: ${doc.regNumber} | Clinic: ${doc.clinicName}`);
+async function upsertAll(Model, docs, keyOf) {
+  let n = 0;
+  for (const doc of docs) {
+    const data = withoutId(doc);
+    await Model.updateOne(keyOf(data), { $set: data }, { upsert: true, runValidators: true });
+    n += 1;
+  }
+  return n;
 }
 
-console.log('\n👤 Registered Patients (Module 1 & 3):');
-for (const pat of collections.patients.data) {
-  console.log(`  • ${pat.name} (Age: ${pat.age}, Blood: ${pat.bloodType})`);
-  console.log(`    Phone: ${pat.phone} | Region Pincode: ${pat.pincode}`);
-  console.log(`    ⚠️ Known Allergies: ${pat.allergies}`);
+async function main() {
+  const uri = process.env.MONGO_URI;
+  if (!uri) throw new Error('MONGO_URI is not set in .env');
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 });
+  console.log(`Connected to database "${mongoose.connection.db.databaseName}".`);
+
+  const counts = {
+    users: await upsertAll(User, collections.users.data, (d) => ({ email: d.email, role: d.role })),
+    doctorProfiles: await upsertAll(DoctorProfile, collections.doctors.data, (d) => ({ email: d.email })),
+    patients: await upsertAll(Patient, collections.patients.data, (d) => ({ phone: d.phone })),
+    pharmacies: await upsertAll(Pharmacy, collections.pharmacies.data, (d) => ({ email: d.email })),
+    consultations: await upsertAll(ConsultationSummary, collections.consultations.data, (d) => ({ meetingUuid: d.meetingUuid })),
+  };
+  for (const [name, n] of Object.entries(counts)) console.log(`  ${name}: ${n} upserted`);
+  console.log('  chat query logs, alerts, baselines: not seeded (real data only)');
 }
 
-console.log('\n🏥 Registered Regional Pharmacies (Module 5):');
-for (const phar of collections.pharmacies.data) {
-  console.log(`  • ${phar.name} (Pincode: ${phar.pincode})`);
-  console.log(`    Email: ${phar.email} | License: ${phar.licenseNumber}`);
-}
-
-console.log('\n📋 Seeded Historical Consultations (Module 2 & 3):');
-for (const c of collections.consultations.data) {
-  console.log(`  • Consultation ID: ${c._id} (Patient: ${c.patient_phonenumber})`);
-  console.log(`    Diagnosis: ${c.summary_data.diagnosis.join(', ')}`);
-  console.log(`    Vitals: BP ${c.summary_data.vitals.bp}, Temp ${c.summary_data.vitals.temp}, SpO2 ${c.summary_data.vitals.spo2}`);
-  console.log(`    Triage: ${c.triage.severity} Priority (${c.triage.recommendedUrgencyHours}h urgency)`);
-  console.log(`    Prescribed: ${c.summary_data.prescription.map((rx) => rx.drug + ' ' + rx.dosage + ' (' + rx.frequency + ')').join(', ')}`);
-}
-
-console.log('\n🚨 Preloaded Surveillance Query Logs (Module 4 & 5):');
-console.log(`  • Total 24h query logs preloaded: ${collections.chatLogs.data.length} logs in pincode 560001.`);
-console.log('  • When 1 additional fever query is received in pincode 560001, the system automatically crosses threshold X=5 and fires a live outbreak surge alert!\n');
-
-console.log('================================================================');
-console.log('✔ Dataset ready for demonstration, testing, and grading review.');
-console.log('================================================================\n');
+main()
+  .then(() => mongoose.disconnect())
+  .then(() => process.exit(0))
+  .catch(async (err) => {
+    console.error('Seeding failed:', hideCredentials(err.message));
+    await mongoose.disconnect().catch(() => {});
+    process.exit(1);
+  });

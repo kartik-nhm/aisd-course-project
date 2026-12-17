@@ -103,6 +103,11 @@ function patchModelWithInMemoryFallback(model) {
   };
 }
 
+/** Removes the username and password from a MongoDB connection string, for logs. */
+function redactMongoUri(uri) {
+  return String(uri || '').replace(/(mongodb(\+srv)?:\/\/)[^@/]+@/i, '$1<credentials hidden>@').replace(/\?.*$/, '');
+}
+
 function enableInMemoryFallback() {
   requireAllModels();
   const modelNames = mongoose.modelNames();
@@ -117,7 +122,8 @@ async function connectDB(mongoUri) {
     mongoose.set('bufferCommands', false); // prevent hanging on disconnected models
     await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 1500 });
     isConnected = true;
-    console.log('[Database] MongoDB connected successfully to:', mongoUri);
+    // Never log credentials: show only host and database name.
+    console.log('[Database] MongoDB connected successfully to:', redactMongoUri(mongoUri));
   } catch (_error) {
     isConnected = false;
     console.log('[Database] Notice: MongoDB offline or unreachable. Activating In-Memory Resilient Store with preloaded demo data.');
