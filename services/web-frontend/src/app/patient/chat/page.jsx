@@ -424,6 +424,30 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
           </p>
         )}
 
+        {/* Reliable source passages (MedlinePlus, U.S. National Library of Medicine) */}
+        {message.sources && message.sources.length > 0 && (
+          <div className="mt-3.5 pt-3 border-t border-slate-800/80 space-y-2.5">
+            <p className="text-xs text-slate-400">From MedlinePlus, U.S. National Library of Medicine</p>
+            {message.sources.map((src) => (
+              <div key={src.url} className="text-sm text-slate-300 leading-relaxed">
+                <a
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-agent-id="chat.link.source"
+                  data-agent-action="open-source"
+                  data-agent-risk="read"
+                  data-agent-label={`Open MedlinePlus page: ${src.title}`}
+                  className="font-semibold text-blue-300 hover:text-blue-200 underline underline-offset-4"
+                >
+                  {src.title}
+                </a>
+                <p className="mt-1 text-slate-300">{src.excerpt}</p>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Suggested Interactive Follow-up Questions / Clarification Quick-Reply Chips */}
         {((message.followUps && message.followUps.length > 0) || isClarificationMsg) && (
           <div className="mt-3.5 pt-3 border-t border-slate-800/80">
@@ -534,12 +558,18 @@ export default function MultilingualChatPage() {
       disclaimer: null,
       detectedLang: null,
       detectedCondition: null,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      // Set in the browser after mount; rendering it on the server gave a different time format.
+      timestamp: '',
     },
   ]);
 
   const [inputMessage, setInputMessage] = useState('');
-  const [pincode, setPincode] = useState('560001');
+  const [pincode, setPincode] = useState('');
+
+  useEffect(() => {
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setMessages((prev) => prev.map((m, i) => (i === 0 && !m.timestamp ? { ...m, timestamp: time } : m)));
+  }, []);
   const [loading, setLoading] = useState(false);
   const [surgeAlert, setSurgeAlert] = useState(null);
   const [isEmergencyActive, setIsEmergencyActive] = useState(false);
@@ -620,7 +650,7 @@ export default function MultilingualChatPage() {
 
   useVacpState('chatPincode', pincode, {
     bucket: 'params',
-    onRollback: (prevPin) => setPincode(String(prevPin || '560001')),
+    onRollback: (prevPin) => setPincode(String(prevPin || '')),
   });
   useVacpState('isEmergency', isEmergencyActive, { bucket: 'summaryMetrics' });
   useVacpState('chatMessageCount', messages.length, { bucket: 'summaryMetrics' });
@@ -771,6 +801,7 @@ export default function MultilingualChatPage() {
         conditionTitle: data.condition_title || data.condition,
         sections: data.sections || null,
         followUps: data.followUps || [],
+        sources: Array.isArray(data.sources) ? data.sources : [],
         ragTelemetry: data.rag_telemetry || null,
         disclaimer: data.disclaimer || null,
         detectedLang: data.detected_language,
@@ -860,21 +891,21 @@ export default function MultilingualChatPage() {
 
           <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl text-xs">
             <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-            <span className="text-slate-400">Region:</span>
-            <select
+            <label htmlFor="chat-pincode" className="text-slate-400">Your pincode</label>
+            <input
+              id="chat-pincode"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
               value={pincode}
-              onChange={(e) => setPincode(e.target.value)}
+              onChange={(e) => setPincode(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder="optional"
               data-agent-id="chat.select.pincode"
               data-agent-action="select-pincode"
               data-agent-risk="read"
-              data-agent-label="Select Region Pincode"
-              className="bg-transparent text-white font-mono text-xs focus:outline-none cursor-pointer"
-            >
-              <option value="560001">560001 · Bangalore Central</option>
-              <option value="560038">560038 · Indira Nagar</option>
-              <option value="560034">560034 · Koramangala</option>
-              <option value="560085">560085 · Banashankari</option>
-            </select>
+              data-agent-label="Your Pincode"
+              className="w-20 bg-transparent text-white font-mono text-xs placeholder:text-slate-500 focus:outline-none"
+            />
           </div>
         </div>
 

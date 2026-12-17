@@ -25,6 +25,7 @@ const {
 } = require('../../../../modules/multilingual-chatbot');
 const { env } = require('../config/env');
 const { attachAuth, requireAuth } = require('../middleware/auth');
+const { searchKnowledge } = require('../../../../modules/medical-knowledge');
 const { dispatchDeduplicatedSurgeAlerts } = require('./pharmacy.routes');
 
 const router = express.Router();
@@ -128,7 +129,7 @@ function detectLanguageAndScript(text) {
 /**
  * Extracts 6-digit Indian postal pincode from message or headers
  */
-function extractPincode(text, fallback = '560001') {
+function extractPincode(text, fallback = '') {
   const match = String(text || '').match(/\b[1-9][0-9]{5}\b/);
   return match ? match[0] : fallback;
 }
@@ -333,7 +334,9 @@ router.post('/message', async (req, res) => {
 
     const { language: detectedLang, script: detectedScript, isVernacular } = detectLanguageAndScript(message);
     const activeLang = forcedLang || detectedLang;
-    const pincode = String(clientPincode || extractPincode(message, '560001')).trim();
+    // No default location: a query without a valid pincode is answered but not counted for any area.
+    const rawPincode = String(clientPincode || extractPincode(message, '')).trim();
+    const pincode = /^[1-9][0-9]{5}$/.test(rawPincode) ? rawPincode : '';
     const langKey = activeLang.includes('Hindi') ? 'hi' : activeLang.includes('Kannada') ? 'kn' : 'en';
     const conversationHistory = getSessionHistory(sessionId, providedHistory);
 
@@ -415,8 +418,8 @@ router.post('/message', async (req, res) => {
       !isNonClinicalIntake && clinicalResult.surveillanceEligible !== false && isCommunicable(normalizedCondition);
     const surveillanceUserHash = computeDailySurveillanceHash(req, rawUserId);
 
-    // Skip ChatQueryLog for non-clinical greetings or clarification prompts
-    if (!isNonClinicalIntake) {
+    // Skip ChatQueryLog for greetings, clarification prompts, and queries with no pincode
+    if (!isNonClinicalIntake && pincode) {
       try {
         await ChatQueryLog.create({
           queryText: message.trim(),
@@ -437,7 +440,7 @@ router.post('/message', async (req, res) => {
     let surgeAlertCreated = false;
     let alertDetails = null;
 
-    if (isSurveillanceEligible) {
+    if (isSurveillanceEligible && pincode) {
       try {
         const alerts = await detectSurges({
           ChatQueryLog,
@@ -459,9 +462,22 @@ router.post('/message', async (req, res) => {
       }
     }
 
+    // 4. Grounding: short passages from MedlinePlus (public domain), found by local search.
+    // Not shown for emergencies or small talk, so urgent guidance stays first.
+    let sources = [];
+    if (!isNonClinicalIntake && !isEmergency) {
+      try {
+        const conditionHint = normalizedCondition && normalizedCondition !== 'general' ? normalizedCondition : '';
+        sources = searchKnowledge(`${message} ${conditionTitle || ''}`, { limit: 2, conditionHint });
+      } catch (groundingErr) {
+        console.warn('[ChatRoute] Knowledge search skipped:', groundingErr.message);
+      }
+    }
+
     return res.json({
       success: true,
       intent,
+      sources,
       isEmergency,
       emergencyNumbers,
       redFlagsPresent,
