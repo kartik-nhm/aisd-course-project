@@ -14,6 +14,7 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const http = require('http');
+const jwt = require('jsonwebtoken');
 
 const { validateProductionEnv } = require('../services/api-backend/server');
 const { app } = require('../services/api-backend/src/app');
@@ -324,12 +325,19 @@ async function runPhase0Verification() {
       assert.strictEqual(row.userId, undefined, 'No userId in /chat/history');
     }
 
-    // Distinct unauthenticated browsers (different User-Agents) in same pincode must NOT collapse into static 'patient-web'
+    // Distinct signed-in patients in the same pincode count as distinct cases (identity = verified JWT subject).
+    // Anonymous or userId-spoofed requests do not count (covered in tests/verify_chat_red_flags.js).
     const testPin = '560077';
     for (let i = 0; i < 5; i++) {
+      const patientPhone = `98000000${10 + i}`;
+      const patientJwt = jwt.sign(
+        { sub: patientPhone, phone: patientPhone, role: 'Patient', roleCode: '01' },
+        env.JWT_SECRET,
+        { expiresIn: '1h' }
+      );
       const msgRes = await req('/api/chat/message', {
         method: 'POST',
-        headers: { 'User-Agent': `Phase0TestBrowser/${i + 1}` },
+        token: patientJwt,
         body: {
           message: i % 2 === 0 ? 'Mujhe tez bukhar aur sar dard hai' : 'Nange jwara ide',
           pincode: testPin,
@@ -342,7 +350,7 @@ async function runPhase0Verification() {
     // Verify non-synthetic surge detected from those 5 distinct anonymized browser hashes
     const realSurges = await detectSurges({ ChatQueryLog, threshold: 5, windowHours: 24 });
     const realPinSurge = realSurges.find((s) => s.pincode === testPin && s.condition === 'fever');
-    assert(realPinSurge && realPinSurge.queryCount === 5, '5 distinct anonymized web browsers trigger surge (not collapsed into patient-web)');
+    assert(realPinSurge && realPinSurge.queryCount === 5, '5 distinct signed-in patients trigger surge');
 
     // Verify synthetic surge logs do NOT pollute real detectSurges()
     const simPin = '560066';

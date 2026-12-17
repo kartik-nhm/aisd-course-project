@@ -17,6 +17,8 @@ const {
   recordAuditLog,
 } = require('../middleware/auth');
 const { env } = require('../config/env');
+const { createRateLimiter } = require('../middleware/rateLimit');
+const { detectRedFlags } = require('../../../../modules/multilingual-chatbot/redFlags');
 
 // Import domain Module 5: Regional Pharmacy Alert System
 const {
@@ -188,25 +190,22 @@ async function withIdempotency(req, scope, handler) {
   }
 }
 
-function computeSurveillanceUserHash(req, explicitUserId) {
+const logQueryLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 20,
+  message: 'Too many requests. Please wait a minute and try again.',
+});
+
+/**
+ * Surveillance identity is the verified JWT subject only. A client-supplied userId, IP address
+ * or User-Agent is never used, so requests cannot be spoofed into extra "distinct patients".
+ */
+function computeSurveillanceUserHash(req) {
+  if (!req.auth?.subject) return null;
   const dayBucket = new Date().toISOString().slice(0, 10);
-  const cleanedExplicit = String(explicitUserId || '').trim();
-  const isStaticDefault = !cleanedExplicit || ['patient-web', 'anonymous', 'guest'].includes(cleanedExplicit.toLowerCase());
-
-  let rawIdentity;
-  if (!isStaticDefault) {
-    rawIdentity = `user:${cleanedExplicit}`;
-  } else if (req.auth?.subject) {
-    rawIdentity = `auth:${req.auth.subject}`;
-  } else {
-    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    const ua = req.headers['user-agent'] || 'unknown';
-    rawIdentity = `anon:${ip}|${ua}`;
-  }
-
   return crypto
     .createHmac('sha256', `${env.SURVEILLANCE_SALT_SECRET}:${dayBucket}`)
-    .update(rawIdentity)
+    .update(`auth:${req.auth.subject}`)
     .digest('hex')
     .slice(0, 32);
 }
@@ -871,15 +870,21 @@ router.patch('/alerts/:alertId/status', requireAuth(['pharmacist', 'admin']), as
  * Log incoming patient chatbot query with detected condition & pincode.
  * Automatically runs surge check if query threshold is reached.
  */
-router.post('/log-query', requireAuth(['patient', 'pharmacist', 'admin', 'doctor']), async (req, res) => {
+router.post('/log-query', logQueryLimiter, requireAuth(['patient', 'pharmacist', 'admin', 'doctor']), async (req, res) => {
   try {
-    const { queryText, condition, pincode, language, userId } = req.body;
+    // Any body.userId is ignored: the identity comes from the verified token.
+    const { queryText, condition, pincode, language } = req.body;
     if (!queryText || !pincode) {
       return res.status(400).json({ error: 'queryText and pincode are required' });
     }
 
+    // Self-harm text is never stored for surveillance.
+    if (detectRedFlags(queryText)?.isCrisis) {
+      return res.json({ success: true, logged: false, surgeDetected: false });
+    }
+
     const detectedCondition = resolveSurveillanceCondition(condition || queryText, queryText);
-    const surveillanceUserHash = computeSurveillanceUserHash(req, userId);
+    const surveillanceUserHash = computeSurveillanceUserHash(req);
 
     const logEntry = await ChatQueryLog.create({
       queryText,
