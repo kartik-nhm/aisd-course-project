@@ -28,6 +28,7 @@ module.exports = {
     TOKENLAB_API_BASE: process.env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1',
     TOKENLAB_API_KEY: process.env.TOKENLAB_API_KEY || '',
     TOKENLAB_MODEL: process.env.TOKENLAB_MODEL || 'Qwen3.8-27B',
+    ENABLE_DEMO_LOGIN: process.env.ENABLE_DEMO_LOGIN === 'true',
     STRICT_RBAC: process.env.STRICT_RBAC === 'true',
     RESEND_API_KEY: process.env.RESEND_API_KEY || '',
     RESEND_SENDER_EMAIL: process.env.RESEND_SENDER_EMAIL || 'alerts@telehealth.local',

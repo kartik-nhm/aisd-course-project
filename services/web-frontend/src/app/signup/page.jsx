@@ -12,16 +12,9 @@ import {
   Phone,
   User,
   MapPin,
-  FileBadge,
   AlertCircle,
   ArrowRight,
 } from 'lucide-react';
-
-function getRoleRedirect(roleCode) {
-  if (roleCode === '02') return '/doctor/queue';
-  if (roleCode === '03') return '/pharmacy/inventory';
-  return '/patient/records';
-}
 
 export default function SignupPage() {
   const router = useRouter();
@@ -32,9 +25,7 @@ export default function SignupPage() {
     email: '',
     phone: '',
     password: '',
-    role: '01',
-    pincode: '560001',
-    licenseNumber: '',
+    pincode: '',
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -50,14 +41,14 @@ export default function SignupPage() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       return 'Please enter a valid email address.';
     }
-    if (form.phone.replace(/\D/g, '').length < 10) {
-      return 'Phone number must contain at least 10 digits.';
+    if (!/^[6-9]\d{9}$/.test(form.phone.replace(/[\s-]/g, '').replace(/^(\+91|0)/, ''))) {
+      return 'Enter a valid 10-digit Indian mobile number starting with 6-9.';
     }
-    if (form.password.length < 6) {
-      return 'Password must be at least 6 characters.';
+    if (form.password.length < 8 || form.password.length > 128) {
+      return 'Password must be 8 to 128 characters.';
     }
-    if (form.role === '03' && form.pincode && !/^\d{5,6}$/.test(form.pincode.trim())) {
-      return 'Pincode must be a 5 or 6 digit postal code.';
+    if (form.pincode.trim() && !/^\d{6}$/.test(form.pincode.trim())) {
+      return 'Pincode must be a 6 digit postal code.';
     }
     return '';
   };
@@ -78,14 +69,11 @@ export default function SignupPage() {
         email: form.email.trim(),
         phone: form.phone.trim(),
         password: form.password,
-        role: form.role,
-        ...(form.role !== '02' && form.pincode.trim() ? { pincode: form.pincode.trim() } : {}),
-        ...(form.role === '03' && form.licenseNumber.trim()
-          ? { licenseNumber: form.licenseNumber.trim() }
-          : {}),
+        role: '01',
+        ...(form.pincode.trim() ? { pincode: form.pincode.trim() } : {}),
       };
       await signup(payload);
-      router.push(getRoleRedirect(form.role));
+      router.push('/patient/records');
     } catch (err) {
       setError(err.message || 'Unable to register account');
     } finally {
@@ -103,7 +91,7 @@ export default function SignupPage() {
             <div>
               <h1 className="text-2xl font-bold text-white tracking-tight">Create Account</h1>
               <p className="text-xs text-slate-400 mt-1">
-                Register as a Patient, Doctor, or Community Pharmacist.
+                Create a patient account. Doctor and pharmacist accounts are created by an administrator.
               </p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
@@ -120,38 +108,15 @@ export default function SignupPage() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">Account Role</label>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { code: '01', label: 'Patient' },
-                  { code: '02', label: 'Doctor' },
-                  { code: '03', label: 'Pharmacist' },
-                ].map((opt) => (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => updateField('role', opt.code)}
-                    className={`py-2 px-3 rounded-xl text-xs font-semibold border transition ${
-                      form.role === opt.code
-                        ? 'bg-blue-600 border-blue-500 text-white'
-                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {opt.code} · {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
+              <label htmlFor="signup-name" className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
               <div className="relative">
                 <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
+                  id="signup-name"
                   type="text"
                   value={form.name}
                   onChange={(e) => updateField('name', e.target.value)}
-                  placeholder={form.role === '03' ? 'Apollo Pharmacy HSR' : 'Aarav Sharma'}
+                  placeholder="Aarav Sharma"
                   required
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 />
@@ -160,10 +125,11 @@ export default function SignupPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
+                <label htmlFor="signup-email" className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
+                    id="signup-email"
                     type="email"
                     value={form.email}
                     onChange={(e) => updateField('email', e.target.value)}
@@ -175,10 +141,11 @@ export default function SignupPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">Phone</label>
+                <label htmlFor="signup-phone" className="block text-xs font-medium text-slate-300 mb-1.5">Phone</label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
+                    id="signup-phone"
                     type="tel"
                     value={form.phone}
                     onChange={(e) => updateField('phone', e.target.value)}
@@ -191,57 +158,41 @@ export default function SignupPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+              <label htmlFor="signup-password" className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
+                  id="signup-password"
                   type="password"
+                  minLength={8}
+                  maxLength={128}
                   value={form.password}
                   onChange={(e) => updateField('password', e.target.value)}
-                  placeholder="Minimum 6 characters"
+                  placeholder="8 to 128 characters"
                   required
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
                 />
               </div>
             </div>
 
-            {(form.role === '01' || form.role === '03') && (
-              <div className={`grid grid-cols-1 ${form.role === '03' ? 'sm:grid-cols-2' : ''} gap-3`}>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Regional Pincode {form.role === '01' && <span className="text-slate-500">(optional)</span>}
-                  </label>
-                  <div className="relative">
-                    <MapPin className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={form.pincode}
-                      onChange={(e) => updateField('pincode', e.target.value)}
-                      placeholder="560001"
-                      className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                </div>
-
-                {form.role === '03' && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Pharmacy License # <span className="text-slate-500">(optional)</span>
-                    </label>
-                    <div className="relative">
-                      <FileBadge className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={form.licenseNumber}
-                        onChange={(e) => updateField('licenseNumber', e.target.value)}
-                        placeholder="KA-BLR-PH-2025"
-                        className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  </div>
-                )}
+            <div>
+              <label htmlFor="signup-pincode" className="block text-xs font-medium text-slate-300 mb-1.5">
+                Regional Pincode <span className="text-slate-500">(optional)</span>
+              </label>
+              <div className="relative">
+                <MapPin className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="signup-pincode"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={form.pincode}
+                  onChange={(e) => updateField('pincode', e.target.value)}
+                  placeholder="560001"
+                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                />
               </div>
-            )}
+            </div>
 
             <button
               type="submit"

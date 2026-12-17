@@ -15,6 +15,7 @@ const Otp = require('../models/Otp');
 const { env } = require('../config/env');
 const { SEED_USERS } = require('../config/inMemoryStore');
 const { ROLE_CODES, ROLE_CLAIMS, requireAuth } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/rateLimit');
 
 const router = express.Router();
 
@@ -27,9 +28,90 @@ const DEMO_ROLE_EMAILS = {
   '03': 'pharmacist@apollo.org',
 };
 
-function hashPassword(password) {
+const PASSWORD_MIN = 8;
+const PASSWORD_MAX = 128;
+const LEGACY_HASH_RE = /^[a-f0-9]{64}$/i;
+
+function legacyHash(password) {
   return crypto.createHash('sha256').update(String(password)).digest('hex');
 }
+
+/** Salted SHA-256: stored as sha256$<saltHex>$<hashHex>. */
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.createHash('sha256').update(salt + String(password)).digest('hex');
+  return `sha256$${salt}$${hash}`;
+}
+
+function safeEqualHex(a, b) {
+  const ba = Buffer.from(String(a), 'hex');
+  const bb = Buffer.from(String(b), 'hex');
+  return ba.length === bb.length && ba.length > 0 && crypto.timingSafeEqual(ba, bb);
+}
+
+/** Returns { ok, legacy }. Accepts the salted format and the old unsalted 64-hex format. */
+function verifyPassword(password, stored) {
+  const value = String(stored || '');
+  if (value.startsWith('sha256$')) {
+    const [, salt, hash] = value.split('$');
+    if (!salt || !hash) return { ok: false, legacy: false };
+    const calc = crypto.createHash('sha256').update(salt + String(password)).digest('hex');
+    return { ok: safeEqualHex(calc, hash), legacy: false };
+  }
+  if (LEGACY_HASH_RE.test(value)) {
+    return { ok: safeEqualHex(legacyHash(password), value), legacy: true };
+  }
+  return { ok: false, legacy: false };
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizePhone(raw) {
+  let digits = String(raw).replace(/[\s\-()]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (/^91\d{10}$/.test(digits)) digits = digits.slice(2);
+  if (/^0\d{10}$/.test(digits)) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
+/** Validates and normalizes account fields. Returns { error } or { value }. */
+function validateAccountInput(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const { name, email, password, phone, pincode, licenseNumber } = b;
+  for (const [key, v] of Object.entries({ name, email, password, phone })) {
+    if (v === undefined || v === null || v === '') return { error: 'Name, email, password, and phone are required' };
+    if (typeof v !== 'string') return { error: `${key} must be a string` };
+  }
+  for (const [key, v] of Object.entries({ pincode, licenseNumber })) {
+    if (v !== undefined && v !== null && typeof v !== 'string') return { error: `${key} must be a string` };
+  }
+  const cleanName = name.trim();
+  if (cleanName.length < 2 || cleanName.length > 100) return { error: 'Name must be 2 to 100 characters' };
+  const cleanEmail = email.toLowerCase().trim();
+  if (cleanEmail.length > 254 || !EMAIL_RE.test(cleanEmail)) return { error: 'Please enter a valid email address' };
+  if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+    return { error: `Password must be ${PASSWORD_MIN} to ${PASSWORD_MAX} characters` };
+  }
+  const cleanPhone = normalizePhone(phone);
+  if (!cleanPhone) return { error: 'Phone must be a valid 10-digit Indian mobile number' };
+  let cleanPincode = '';
+  if (pincode !== undefined && pincode !== null && String(pincode).trim() !== '') {
+    cleanPincode = pincode.trim();
+    if (!/^\d{6}$/.test(cleanPincode)) return { error: 'Pincode must be 6 digits' };
+  }
+  const cleanLicense = typeof licenseNumber === 'string' ? licenseNumber.trim().slice(0, 50) : '';
+  return { value: { name: cleanName, email: cleanEmail, password, phone: cleanPhone, pincode: cleanPincode, licenseNumber: cleanLicense } };
+}
+
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyFn: (req) => {
+    const email = req.body && typeof req.body.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+    return `${req.ip}|${email}`;
+  },
+  message: 'Too many login attempts. Please try again in a few minutes.',
+});
 
 function generateToken(user) {
   const roleClaim = ROLE_CLAIMS[user.role] || 'Patient';
@@ -47,103 +129,152 @@ function generateToken(user) {
   );
 }
 
+async function createAccount(res, role, input) {
+  const existingEmail = await User.findOne({ email: input.email, role });
+  if (existingEmail) {
+    return res.status(409).json({ error: 'An account with this email and role already exists' });
+  }
+  const existingPhone = await User.findOne({ phone: input.phone });
+  if (existingPhone) {
+    return res.status(409).json({ error: 'An account with this phone number already exists' });
+  }
+
+  const user = await User.create({
+    name: input.name,
+    email: input.email,
+    password: hashPassword(input.password),
+    phone: input.phone,
+    role,
+  });
+
+  if (role === ROLE_CODES.PATIENT) {
+    await Patient.updateOne(
+      { phone: user.phone },
+      { $set: { name: user.name, phone: user.phone, pincode: input.pincode || '' } },
+      { upsert: true }
+    );
+  } else if (role === ROLE_CODES.DOCTOR) {
+    await DoctorProfile.updateOne(
+      { email: user.email },
+      { $set: { name: user.name, email: user.email } },
+      { upsert: true }
+    );
+  } else if (role === ROLE_CODES.PHARMACIST) {
+    await Pharmacy.updateOne(
+      { email: user.email },
+      {
+        $set: {
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          pincode: input.pincode || '560001',
+          licenseNumber: input.licenseNumber || `PHAR-REG-${Date.now().toString().slice(-6)}`,
+        },
+      },
+      { upsert: true }
+    );
+  }
+  return user;
+}
+
+function accountError(res, error, tag) {
+  if (error?.code === 11000) {
+    return res.status(409).json({ error: 'Account with these credentials already exists' });
+  }
+  console.error(`[AuthRoute] ${tag} error:`, error);
+  return res.status(500).json({ error: 'Internal server error' });
+}
+
 /**
- * Register User (Patient, Doctor, or Pharmacist)
+ * Public signup: patients only. Staff accounts are created by an administrator.
  */
 router.post('/signup', async (req, res) => {
   try {
-    const { name, email, password, phone, role = ROLE_CODES.PATIENT, pincode, licenseNumber } = req.body;
-    if (!name || !email || !password || !phone) {
-      return res.status(400).json({ error: 'Name, email, password, and phone are required' });
+    const body = req.body || {};
+    if (body.role !== undefined && body.role !== null && body.role !== '') {
+      if (typeof body.role !== 'string') return res.status(400).json({ error: 'role must be a string' });
+      const r = body.role.trim().toLowerCase();
+      if (r !== ROLE_CODES.PATIENT && r !== 'patient') {
+        return res.status(403).json({ error: 'Doctor and pharmacist accounts are created by an administrator.' });
+      }
     }
+    const { error, value } = validateAccountInput(body);
+    if (error) return res.status(400).json({ error });
 
-    const normalizedEmail = String(email).toLowerCase().trim();
-    const normalizedPhone = String(phone).trim();
+    const user = await createAccount(res, ROLE_CODES.PATIENT, value);
+    if (res.headersSent || !user || typeof user.status === 'function') return undefined;
 
-    const existingEmail = await User.findOne({ email: normalizedEmail, role });
-    if (existingEmail) {
-      return res.status(409).json({ error: 'An account with this email and role already exists' });
-    }
-
-    const existingPhone = await User.findOne({ phone: normalizedPhone });
-    if (existingPhone) {
-      return res.status(409).json({ error: 'An account with this phone number already exists' });
-    }
-
-    const hashedPassword = hashPassword(password);
-    const user = await User.create({
-      name: name.trim(),
-      email: normalizedEmail,
-      password: hashedPassword,
-      phone: normalizedPhone,
-      role,
-    });
-
-    // Create role-specific profile document
-    if (role === ROLE_CODES.PATIENT) {
-      await Patient.updateOne(
-        { phone: user.phone },
-        { $set: { name: user.name, phone: user.phone, pincode: pincode || '' } },
-        { upsert: true }
-      );
-    } else if (role === ROLE_CODES.DOCTOR) {
-      await DoctorProfile.updateOne(
-        { email: user.email },
-        { $set: { name: user.name, email: user.email } },
-        { upsert: true }
-      );
-    } else if (role === ROLE_CODES.PHARMACIST) {
-      await Pharmacy.updateOne(
-        { email: user.email },
-        {
-          $set: {
-            name: user.name,
-            email: user.email,
-            phone: user.phone,
-            pincode: pincode || '560001',
-            licenseNumber: licenseNumber || `PHAR-REG-${Date.now().toString().slice(-6)}`,
-          },
-        },
-        { upsert: true }
-      );
-    }
-
-    const token = generateToken(user);
     return res.status(201).json({
       success: true,
-      token,
+      token: generateToken(user),
       user: { name: user.name, email: user.email, phone: user.phone, role: ROLE_CLAIMS[user.role], roleCode: user.role },
     });
   } catch (error) {
-    if (error?.code === 11000) {
-      return res.status(409).json({ error: 'Account with these credentials already exists' });
-    }
-    console.error('[AuthRoute] signup error:', error);
-    return res.status(500).json({ error: error.message });
+    return accountError(res, error, 'signup');
+  }
+});
+
+/**
+ * Admin-only: create a doctor or pharmacist account.
+ */
+router.post('/staff', requireAuth(['admin']), async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (typeof body.role !== 'string') return res.status(400).json({ error: 'role must be a string' });
+    const r = body.role.trim().toLowerCase();
+    const role = r === ROLE_CODES.DOCTOR || r === 'doctor'
+      ? ROLE_CODES.DOCTOR
+      : r === ROLE_CODES.PHARMACIST || r === 'pharmacist'
+        ? ROLE_CODES.PHARMACIST
+        : null;
+    if (!role) return res.status(400).json({ error: 'role must be doctor or pharmacist' });
+
+    const { error, value } = validateAccountInput(body);
+    if (error) return res.status(400).json({ error });
+
+    const user = await createAccount(res, role, value);
+    if (res.headersSent || !user || typeof user.status === 'function') return undefined;
+
+    return res.status(201).json({
+      success: true,
+      user: { name: user.name, email: user.email, phone: user.phone, role: ROLE_CLAIMS[user.role], roleCode: user.role },
+    });
+  } catch (error) {
+    return accountError(res, error, 'staff');
   }
 });
 
 /**
  * Login User
  */
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
   try {
-    const { email, password, role } = req.body;
+    const { email, password, role } = req.body || {};
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password must be strings' });
+    }
+    if (role !== undefined && role !== null && role !== '' && typeof role !== 'string') {
+      return res.status(400).json({ error: 'role must be a string' });
+    }
 
-    const query = { email: String(email).toLowerCase().trim() };
-    if (role) query.role = role;
+    const query = { email: email.toLowerCase().trim() };
+    if (role) query.role = role.trim();
 
     const user = await User.findOne(query);
-    if (!user) {
+    const check = user ? verifyPassword(password, user.password) : { ok: false };
+    if (!user || !check.ok) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const hashed = hashPassword(password);
-    if (user.password !== hashed) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+    if (check.legacy) {
+      try {
+        await User.updateOne({ _id: user._id }, { $set: { password: hashPassword(password) } });
+      } catch (e) {
+        console.warn('[AuthRoute] password upgrade failed:', e.message);
+      }
     }
 
     const token = generateToken(user);
@@ -153,7 +284,8 @@ router.post('/login', async (req, res) => {
       user: { name: user.name, email: user.email, phone: user.phone, role: ROLE_CLAIMS[user.role], roleCode: user.role },
     });
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error('[AuthRoute] login error:', error);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -161,6 +293,9 @@ router.post('/login', async (req, res) => {
  * Demo Login — issues a real signed JWT for seeded demo accounts by email or role.
  */
 router.post('/demo-login', async (req, res) => {
+  if (env.NODE_ENV === 'production' && !env.ENABLE_DEMO_LOGIN) {
+    return res.status(404).json({ error: 'Not found' });
+  }
   try {
     const { email, role } = req.body || {};
     const normalizedRole = role ? String(role).toLowerCase().trim() : '';
