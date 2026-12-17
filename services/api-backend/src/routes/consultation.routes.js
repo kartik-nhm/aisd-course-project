@@ -22,6 +22,7 @@ const {
   recordAuditLog,
 } = require('../middleware/auth');
 const { env } = require('../config/env');
+const { doctorHasTreated, mergeAllergies, recordRoomPair } = require('../services/rosterService');
 
 // Import Domain Modules
 const {
@@ -59,7 +60,12 @@ function runPrescriptionSafetySanitizer(prescription = []) {
   };
 }
 
-function enforcePatientOwnershipOrRole(req, res, patientPhone, allowedRoles = ['patient', 'doctor', 'admin']) {
+/**
+ * Access to one patient's data. Fails closed.
+ * Patients: only their own phone. Doctors: only patients they have a consultation with.
+ * Admins: allowed when their role is listed. Returns false after sending the error response.
+ */
+async function authorizePatientAccess(req, res, patientPhone, allowedRoles = ['patient', 'doctor', 'admin']) {
   if (!req.auth) {
     res.status(401).json({ message: 'Authentication required' });
     return false;
@@ -68,15 +74,44 @@ function enforcePatientOwnershipOrRole(req, res, patientPhone, allowedRoles = ['
     res.status(403).json({ message: 'Forbidden: Insufficient privileges' });
     return false;
   }
+  const targetPhone = String(patientPhone || '').trim();
+  if (req.auth.role === 'admin') return true;
+  if (!targetPhone) {
+    res.status(403).json({ message: 'Forbidden: A patient phone number is required' });
+    return false;
+  }
   if (req.auth.role === 'patient') {
     const authPhone = String(req.auth.phone || req.auth.subject || '').trim();
-    const targetPhone = String(patientPhone || '').trim();
-    if (authPhone && targetPhone && authPhone !== targetPhone) {
+    if (!authPhone || authPhone !== targetPhone) {
       res.status(403).json({ message: 'Forbidden: Patients can only access their own records' });
       return false;
     }
+    return true;
   }
-  return true;
+  if (req.auth.role === 'doctor') {
+    if (!(await doctorHasTreated(req.auth.email, targetPhone))) {
+      res.status(403).json({ message: 'Forbidden: You have no consultation with this patient' });
+      return false;
+    }
+    return true;
+  }
+  res.status(403).json({ message: 'Forbidden: Insufficient privileges' });
+  return false;
+}
+
+const sameEmail = (a, b) => Boolean(String(a || '').trim()) && String(a).toLowerCase().trim() === String(b || '').toLowerCase().trim();
+
+/** Only the note's own doctor or an admin may edit or sign a note. */
+function canManageNote(req, note) {
+  if (!req.auth) return false;
+  if (req.auth.role === 'admin') return true;
+  return req.auth.role === 'doctor' && sameEmail(req.auth.email, note.doctor_email_id);
+}
+
+function validateOverride(body) {
+  if (body?.allergyOverride === true && !String(body.overrideReason || '').trim()) {
+    throw httpError(400, 'An allergy override requires a written overrideReason');
+  }
 }
 
 function broadcastDoctorAvailability(req, email, available) {
@@ -129,6 +164,9 @@ router.post('/room/create', requireAuth(['patient', 'doctor', 'admin']), async (
   try {
     const { patientPhone, doctorEmail, patientName, allergies, scenario } = req.body || {};
     const resolvedPhone = String(patientPhone || req.auth?.phone || '').trim();
+    if (req.auth?.role === 'patient' && resolvedPhone !== String(req.auth.phone || req.auth.subject || '').trim()) {
+      return res.status(403).json({ message: 'Forbidden: Patients can only start consultations for themselves' });
+    }
     const resolvedDoctor = String(doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || '').toLowerCase().trim();
     if (!resolvedPhone) return res.status(400).json({ error: 'patientPhone is required' });
     if (!resolvedDoctor) return res.status(400).json({ error: 'doctorEmail is required: choose an available doctor' });
@@ -138,6 +176,9 @@ router.post('/room/create', requireAuth(['patient', 'doctor', 'admin']), async (
       doctorEmail: resolvedDoctor,
       jitsiDomain: process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.codequantum.in',
     });
+
+    // Patient- or admin-started rooms establish a treating relationship; doctor-started ones do not.
+    if (['patient', 'admin'].includes(req.auth?.role)) recordRoomPair(resolvedDoctor, resolvedPhone);
 
     const stompBroker = req.app.get('stompBroker');
     if (doctorEmail && stompBroker && typeof stompBroker.pushDoctorCallInvite === 'function') {
@@ -236,7 +277,8 @@ router.post('/scribe/simulate', requireAuth(['doctor', 'patient', 'admin']), asy
     }
 
     let allergyAnalysis = { hasConflict: false, conflicts: [] };
-    const patientAllergies = req.body?.patientAllergies || (await Patient.findOne({ phone: patientPhone }))?.allergies || '';
+    const storedPatient = patientPhone ? await Patient.findOne({ phone: String(patientPhone).trim() }).lean() : null;
+    const patientAllergies = mergeAllergies(storedPatient?.allergies, req.body?.patientAllergies);
     if (patientAllergies && clinicalData.prescription?.length > 0) {
       allergyAnalysis = checkDrugAllergyConflict(patientAllergies, clinicalData.prescription);
     }
@@ -292,7 +334,7 @@ async function saveScribeAsDraft(req, { meetingUuid, patientPh, docEmail, scribe
 
   let allergyAnalysis = { hasConflict: false, conflicts: [] };
   const patientRecord = await Patient.findOne({ phone: patientPh }).lean();
-  const patientAllergies = req.body?.patientAllergies || req.query?.patientAllergies || patientRecord?.allergies || '';
+  const patientAllergies = mergeAllergies(patientRecord?.allergies, req.body?.patientAllergies, req.query?.patientAllergies);
   if (patientAllergies && scribeResult.clinicalData?.prescription?.length > 0) {
     allergyAnalysis = checkDrugAllergyConflict(patientAllergies, scribeResult.clinicalData.prescription);
   }
@@ -522,20 +564,28 @@ router.post('/finalize-tracks', requireAuth(['doctor', 'admin']), async (req, re
   }
 });
 
+/**
+ * Saves a consultation note as an UNSIGNED draft. Signing happens only in POST /:id/sign:
+ * any client isSigned / signedAt is ignored here. Callers must have rejected signed targets.
+ */
 async function persistConsultationNote(req, existingDoc = null, { forceDraft = false } = {}) {
   const body = req.body || {};
-  const patientPhone = String(body.patientPhone || existingDoc?.patient_phonenumber || '').trim();
+  validateOverride(body);
+  const patientPhone = String(existingDoc?.patient_phonenumber || body.patientPhone || '').trim();
+  if (existingDoc && body.patientPhone && String(body.patientPhone).trim() !== patientPhone) {
+    throw httpError(400, 'patientPhone does not match the consultation being updated');
+  }
   const doctorEmail = String(
-    body.doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || existingDoc?.doctor_email_id || ''
+    existingDoc?.doctor_email_id ||
+      (req.auth?.role === 'doctor' ? req.auth.email : '') ||
+      body.doctorEmail ||
+      ''
   )
     .toLowerCase()
     .trim();
   if (!patientPhone) throw httpError(400, 'patientPhone is required');
   if (!doctorEmail) throw httpError(400, 'doctorEmail is required');
   const meetingUuid = String(body.meetingUuid || existingDoc?.meetingUuid || `meet-${Date.now()}`).trim();
-  const rawPrescription = Array.isArray(body.clinicalData?.prescription)
-    ? JSON.parse(JSON.stringify(body.clinicalData.prescription))
-    : null;
   const clinicalData = body.clinicalData ? JSON.parse(JSON.stringify(body.clinicalData)) : existingDoc?.summary_data;
   const triage = body.triage || existingDoc?.triage || { severity: 'Low', rationale: 'Routine telehealth review', recommendedUrgencyHours: 48 };
   const transcript = body.transcript !== undefined ? body.transcript : (existingDoc?.context || '');
@@ -549,41 +599,14 @@ async function persistConsultationNote(req, existingDoc = null, { forceDraft = f
 
   let allergyAnalysis = { hasConflict: false, conflicts: [] };
   const patient = await Patient.findOne({ phone: patientPhone }).lean();
-  const patientAllergies = body.patientAllergies || patient?.allergies || '';
+  const patientAllergies = mergeAllergies(patient?.allergies, body.patientAllergies);
   if (patientAllergies && clinicalData?.prescription?.length > 0) {
     allergyAnalysis = checkDrugAllergyConflict(patientAllergies, clinicalData.prescription);
   }
 
   const docMeta = await resolveDoctorMetadata(doctorEmail, req.auth?.name);
-  const canSign = !forceDraft && Boolean(
-    req.auth &&
-    ['doctor', 'admin'].includes(req.auth.role) &&
-    req.agentActor?.delegated !== true
-  );
-  const isSigned = forceDraft
-    ? false
-    : (canSign && body.isSigned !== undefined ? Boolean(body.isSigned) : Boolean(existingDoc?.isSigned));
-  const signedAt = forceDraft
-    ? null
-    : (isSigned ? (body.signedAt ? new Date(body.signedAt) : existingDoc?.signedAt || new Date()) : null);
-
-  if (!forceDraft && body.isSigned === true && isSigned) {
-    const itemsToValidate = rawPrescription || clinicalData?.prescription || [];
-    const safetyCheck = validateFullPrescription(itemsToValidate, patientAllergies, {
-      allergyOverride: body.allergyOverride === true,
-    });
-    if (!safetyCheck.canSign) {
-      const err = new Error('Prescription failed clinical safety validation and cannot be signed');
-      err.statusCode = 400;
-      err.validation = safetyCheck;
-      throw err;
-    }
-  }
-
-  const allergyCheckStatus =
-    body.allergyOverride === true
-      ? 'OVERRIDDEN'
-      : body.allergyCheckStatus || (allergyAnalysis.hasConflict ? 'CONFLICT' : 'SAFE');
+  // Computed by the server only; "OVERRIDDEN" is set at signing time, never from a draft request.
+  const allergyCheckStatus = allergyAnalysis.hasConflict ? 'CONFLICT' : 'SAFE';
   const pincode = String(body.pincode || existingDoc?.pincode || patient?.pincode || '').trim();
 
   const payload = {
@@ -595,8 +618,8 @@ async function persistConsultationNote(req, existingDoc = null, { forceDraft = f
     doctorName: body.doctorName || existingDoc?.doctorName || docMeta.doctorName,
     doctorRegNumber: body.doctorRegNumber || existingDoc?.doctorRegNumber || docMeta.doctorRegNumber,
     clinicName: body.clinicName || existingDoc?.clinicName || docMeta.clinicName,
-    isSigned,
-    signedAt,
+    isSigned: false,
+    signedAt: null,
     allergyCheckStatus,
     summary_data: clinicalData,
     triage,
@@ -605,10 +628,11 @@ async function persistConsultationNote(req, existingDoc = null, { forceDraft = f
   let savedDoc;
   if (existingDoc) {
     savedDoc = await ConsultationSummary.findOneAndUpdate(
-      { _id: existingDoc._id },
+      { _id: existingDoc._id, isSigned: { $ne: true } },
       { $set: payload },
       { new: true }
     );
+    if (!savedDoc) throw httpError(409, 'This note is already signed and cannot be changed. Create a new draft that amends it.');
   } else {
     savedDoc = await ConsultationSummary.create({
       ...payload,
@@ -628,13 +652,56 @@ async function persistConsultationNote(req, existingDoc = null, { forceDraft = f
     details: {
       patientPhone,
       meetingUuid,
-      isSigned,
+      isSigned: false,
       allergyCheckStatus,
       excludedDrugsCount: excludedDrugs.length,
     },
   });
 
   return { doc: savedDoc, excludedDrugs, allergyAnalysis };
+}
+
+/**
+ * Looks up the note a save request targets and checks the caller may change it.
+ * Returns the existing note or null (new note). Sends the response and returns undefined on denial.
+ */
+async function resolveEditTarget(req, res, targetId, meetingUuid) {
+  let existing = null;
+  if (targetId) {
+    existing = await ConsultationSummary.findById(targetId).lean();
+    if (!existing) {
+      res.status(404).json({ error: 'Consultation note not found' });
+      return undefined;
+    }
+  } else if (meetingUuid) {
+    existing = await ConsultationSummary.findOne({ meetingUuid: String(meetingUuid).trim() }).lean();
+  }
+  if (!existing) return null;
+  if (req.auth.role === 'patient') {
+    if (!(await authorizePatientAccess(req, res, existing.patient_phonenumber, ['patient']))) return undefined;
+  } else if (!canManageNote(req, existing)) {
+    res.status(403).json({ message: 'Forbidden: Only the doctor who wrote this note can change it' });
+    return undefined;
+  }
+  if (existing.isSigned) {
+    res.status(409).json({
+      error: 'This note is already signed and cannot be changed. Create a new draft that amends it.',
+      isSigned: true,
+      signedAt: existing.signedAt || null,
+    });
+    return undefined;
+  }
+  return existing;
+}
+
+function rejectAgentSigning(req, res, message) {
+  if (req.body?.isSigned === true) {
+    if (req.agentActor?.delegated === true) {
+      res.status(403).json({ message });
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -650,16 +717,11 @@ router.post('/save-draft', requireAuth(['doctor', 'patient', 'admin']), async (r
 
     if (req.auth.role === 'patient') {
       const targetPhone = String(patientPhone || req.auth.phone || '').trim();
-      if (!enforcePatientOwnershipOrRole(req, res, targetPhone)) return;
+      if (!(await authorizePatientAccess(req, res, targetPhone, ['patient']))) return;
     }
 
-    const targetId = consultationId || id;
-    let existing = null;
-    if (targetId) {
-      existing = await ConsultationSummary.findById(targetId).lean();
-    } else if (meetingUuid) {
-      existing = await ConsultationSummary.findOne({ meetingUuid: String(meetingUuid).trim() }).lean();
-    }
+    const existing = await resolveEditTarget(req, res, consultationId || id, meetingUuid);
+    if (existing === undefined) return;
 
     const { doc, excludedDrugs, allergyAnalysis } = await persistConsultationNote(req, existing, { forceDraft: true });
     return res.json({
@@ -670,44 +732,31 @@ router.post('/save-draft', requireAuth(['doctor', 'patient', 'admin']), async (r
       allergyAnalysis,
     });
   } catch (error) {
-    return res.status(error.statusCode || 500).json({ error: error.message, validation: error.validation });
+    return res.status(error.status || error.statusCode || 500).json({ error: error.message, validation: error.validation });
   }
 });
 
 /**
- * Save or update an Official Prescription and Clinical Note directly from Doctor Portal (Module 3).
+ * Save or update a consultation note and prescription as an UNSIGNED draft from the Doctor Portal.
+ * Never signs: a client isSigned/signedAt is ignored (use POST /:id/sign). A signed note returns 409.
  * Prevents duplicate ConsultationSummary records when re-saving by consultationId or meetingUuid.
  */
 router.post('/save-note', requireAuth(['doctor', 'patient', 'admin']), async (req, res) => {
   try {
-    const { consultationId, id, meetingUuid, clinicalData, patientPhone, isSigned } = req.body || {};
+    const { consultationId, id, meetingUuid, clinicalData, patientPhone } = req.body || {};
     if (!clinicalData) {
       return res.status(400).json({ error: 'clinicalData is required' });
     }
 
-    if (isSigned === true) {
-      if (req.agentActor?.delegated === true) {
-        return res.status(403).json({
-          message: 'Forbidden: Autonomous agents cannot sign clinical prescriptions; use /save-draft or require human doctor approval.',
-        });
-      }
-      if (!['doctor', 'admin'].includes(req.auth.role)) {
-        return res.status(403).json({ message: 'Forbidden: Only licensed doctors can sign clinical prescriptions' });
-      }
-    }
+    if (rejectAgentSigning(req, res, 'Forbidden: Autonomous agents cannot sign clinical prescriptions; use /save-draft or require human doctor approval.')) return;
 
     if (req.auth.role === 'patient') {
       const targetPhone = String(patientPhone || req.auth.phone || '').trim();
-      if (!enforcePatientOwnershipOrRole(req, res, targetPhone)) return;
+      if (!(await authorizePatientAccess(req, res, targetPhone, ['patient']))) return;
     }
 
-    const targetId = consultationId || id;
-    let existing = null;
-    if (targetId) {
-      existing = await ConsultationSummary.findById(targetId).lean();
-    } else if (meetingUuid) {
-      existing = await ConsultationSummary.findOne({ meetingUuid: String(meetingUuid).trim() }).lean();
-    }
+    const existing = await resolveEditTarget(req, res, consultationId || id, meetingUuid);
+    if (existing === undefined) return;
 
     const { doc, excludedDrugs, allergyAnalysis } = await persistConsultationNote(req, existing);
     return res.json({
@@ -718,33 +767,19 @@ router.post('/save-note', requireAuth(['doctor', 'patient', 'admin']), async (re
       allergyAnalysis,
     });
   } catch (error) {
-    return res.status(error.statusCode || 500).json({ error: error.message, validation: error.validation });
+    return res.status(error.status || error.statusCode || 500).json({ error: error.message, validation: error.validation });
   }
 });
 
 /**
- * Update an existing ConsultationSummary note by ID (Module 3).
+ * Update an existing unsigned ConsultationSummary note by ID (Module 3). Never signs; signed notes return 409.
  */
 router.put('/note/:id', requireAuth(['doctor', 'patient', 'admin']), async (req, res) => {
   try {
-    if (req.body?.isSigned === true) {
-      if (req.agentActor?.delegated === true) {
-        return res.status(403).json({
-          message: 'Forbidden: Autonomous agents cannot sign clinical prescriptions; human doctor approval required.',
-        });
-      }
-      if (!['doctor', 'admin'].includes(req.auth.role)) {
-        return res.status(403).json({ message: 'Forbidden: Only licensed doctors can sign clinical prescriptions' });
-      }
-    }
+    if (rejectAgentSigning(req, res, 'Forbidden: Autonomous agents cannot sign clinical prescriptions; human doctor approval required.')) return;
 
-    const existing = await ConsultationSummary.findById(req.params.id).lean();
-    if (!existing) {
-      return res.status(404).json({ error: 'Consultation note not found' });
-    }
-    if (req.auth.role === 'patient' && !enforcePatientOwnershipOrRole(req, res, existing.patient_phonenumber)) {
-      return;
-    }
+    const existing = await resolveEditTarget(req, res, req.params.id, null);
+    if (existing === undefined) return;
 
     const { doc, excludedDrugs, allergyAnalysis } = await persistConsultationNote(req, existing);
     return res.json({
@@ -755,7 +790,7 @@ router.put('/note/:id', requireAuth(['doctor', 'patient', 'admin']), async (req,
       allergyAnalysis,
     });
   } catch (error) {
-    return res.status(error.statusCode || 500).json({ error: error.message, validation: error.validation });
+    return res.status(error.status || error.statusCode || 500).json({ error: error.message, validation: error.validation });
   }
 });
 
@@ -770,13 +805,40 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
     if (!existing) {
       return res.status(404).json({ error: 'Consultation record not found' });
     }
+    if (!canManageNote(req, existing)) {
+      return res.status(403).json({ message: 'Forbidden: Only the doctor who wrote this note can sign it' });
+    }
+    if (existing.isSigned) {
+      return res.status(409).json({
+        error: 'This note is already signed',
+        isSigned: true,
+        signedAt: existing.signedAt || null,
+      });
+    }
 
     const body = req.body || {};
+    validateOverride(body);
     const patient = await Patient.findOne({ phone: existing.patient_phonenumber }).lean();
-    const patientAllergies = body.patientAllergies || patient?.allergies || '';
-    const prescriptionToValidate = body.clinicalData?.prescription || body.prescription || existing.summary_data?.prescription || [];
+    // Stored allergies always apply; the request can only add to them.
+    const patientAllergies = mergeAllergies(patient?.allergies, body.patientAllergies);
+    const mergedData = { ...(existing.summary_data || {}), ...(body.clinicalData || {}) };
+    if (!body.clinicalData?.prescription && Array.isArray(body.prescription)) mergedData.prescription = body.prescription;
+    const prescriptionToValidate = mergedData.prescription || [];
 
-    const validation = validateFullPrescription(prescriptionToValidate, patientAllergies, {
+    const cleanList = (v) => (Array.isArray(v) ? v : []).map((x) => String(x || '').trim()).filter(Boolean);
+    const diagnoses = cleanList(mergedData.diagnosis);
+    const symptoms = cleanList(mergedData.symptoms);
+    const medicines = (Array.isArray(prescriptionToValidate) ? prescriptionToValidate : []).filter(
+      (m) => String(typeof m === 'string' ? m : m?.medicine || m?.drug || '').trim()
+    );
+    if (diagnoses.length === 0) {
+      return res.status(400).json({ error: 'Cannot sign: add at least one diagnosis before signing.' });
+    }
+    if (symptoms.length === 0 && medicines.length === 0) {
+      return res.status(400).json({ error: 'Cannot sign: add at least one symptom or one medicine before signing.' });
+    }
+
+    const validation = validateFullPrescription(medicines, patientAllergies, {
       allergyOverride: body.allergyOverride === true,
     });
 
@@ -788,21 +850,14 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
     }
 
     const docMeta = await resolveDoctorMetadata(existing.doctor_email_id || req.auth.email, req.auth.name);
-    const allergyCheckStatus =
-      body.allergyOverride === true
-        ? 'OVERRIDDEN'
-        : validation.allergyAnalysis?.hasConflict
-          ? 'CONFLICT'
-          : 'SAFE';
+    const overridden = body.allergyOverride === true && validation.allergyAnalysis?.hasConflict === true;
+    const allergyCheckStatus = overridden ? 'OVERRIDDEN' : validation.allergyAnalysis?.hasConflict ? 'CONFLICT' : 'SAFE';
     const signedAt = new Date();
-    const nextSummaryData = {
-      ...(existing.summary_data || {}),
-      ...(body.clinicalData || {}),
-      prescription: validation.items,
-    };
+    const nextSummaryData = { ...mergedData, prescription: validation.items };
 
+    // Atomic: only an unsigned note can be signed, so a repeated or racing call gets 409.
     const updated = await ConsultationSummary.findOneAndUpdate(
-      { _id: existing._id },
+      { _id: existing._id, isSigned: { $ne: true } },
       {
         $set: {
           isSigned: true,
@@ -816,6 +871,9 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
       },
       { new: true }
     );
+    if (!updated) {
+      return res.status(409).json({ error: 'This note is already signed', isSigned: true });
+    }
 
     try {
       await recordAuditLog({
@@ -831,6 +889,16 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
           meetingUuid: existing.meetingUuid,
           allergyCheckStatus,
           medicationsCount: validation.items.length,
+          signedBy: req.auth.email || req.auth.subject,
+          signedAt: signedAt.toISOString(),
+          ...(overridden
+            ? {
+                allergyOverride: true,
+                overrideReason: String(body.overrideReason).trim(),
+                overrideBy: req.auth.email || req.auth.subject,
+                overrideConflicts: (validation.allergyAnalysis?.conflicts || []).map((c) => `${c.drug} vs ${c.allergyMatch}`),
+              }
+            : {}),
         },
       });
     } catch (auditErr) {
@@ -839,8 +907,8 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
         { _id: existing._id },
         {
           $set: {
-            isSigned: Boolean(existing.isSigned),
-            signedAt: existing.signedAt || null,
+            isSigned: false,
+            signedAt: null,
             allergyCheckStatus: existing.allergyCheckStatus || 'UNCHECKED',
             summary_data: existing.summary_data,
           },
@@ -853,6 +921,8 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
       success: true,
       consultationId: updated._id,
       consultation: updated,
+      isSigned: updated.isSigned,
+      signedAt: updated.signedAt,
       validation,
     });
   } catch (error) {
@@ -866,7 +936,7 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
 router.get('/records/:patientPhone', requireAuth(['patient', 'doctor', 'admin']), async (req, res) => {
   try {
     const { patientPhone } = req.params;
-    if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+    if (!(await authorizePatientAccess(req, res, patientPhone, ['patient', 'doctor', 'admin']))) return;
 
     const normalizedPhone = String(patientPhone).trim();
     const [rawHistory, patient, documents, doctors] = await Promise.all([
@@ -927,7 +997,7 @@ router.post(
   async (req, res) => {
     try {
       const { patientPhone } = req.params;
-      if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+      if (!(await authorizePatientAccess(req, res, patientPhone, ['patient', 'doctor']))) return;
 
       const normalizedPhone = String(patientPhone).trim();
       let fileName = req.body?.fileName;
@@ -980,7 +1050,7 @@ router.post(
 router.get('/records/:patientPhone/documents', requireAuth(['patient', 'doctor', 'admin']), async (req, res) => {
   try {
     const { patientPhone } = req.params;
-    if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor', 'admin'])) return;
+    if (!(await authorizePatientAccess(req, res, patientPhone, ['patient', 'doctor', 'admin']))) return;
 
     const documents = await PatientDocument.find({ patientPhoneNumber: String(patientPhone).trim() })
       .sort({ uploadedAt: -1 })
@@ -997,7 +1067,7 @@ router.get('/records/:patientPhone/documents', requireAuth(['patient', 'doctor',
 router.delete('/records/:patientPhone/documents/:uuid', requireAuth(['patient', 'doctor']), async (req, res) => {
   try {
     const { patientPhone, uuid } = req.params;
-    if (!enforcePatientOwnershipOrRole(req, res, patientPhone, ['patient', 'doctor'])) return;
+    if (!(await authorizePatientAccess(req, res, patientPhone, ['patient', 'doctor']))) return;
 
     const normalizedPhone = String(patientPhone).trim();
     const result = await PatientDocument.deleteOne({
@@ -1031,7 +1101,7 @@ router.delete('/records/:patientPhone/documents/:uuid', requireAuth(['patient', 
 router.patch('/patient/:phone', requireAuth(['patient', 'doctor']), async (req, res) => {
   try {
     const { phone } = req.params;
-    if (!enforcePatientOwnershipOrRole(req, res, phone, ['patient', 'doctor'])) return;
+    if (!(await authorizePatientAccess(req, res, phone, ['patient', 'doctor']))) return;
 
     const normalizedPhone = String(phone).trim();
     const allowedFields = ['name', 'age', 'gender', 'bloodType', 'allergies', 'pincode'];
@@ -1101,12 +1171,29 @@ router.get('/prescription/pdf/:consultationId', requireAuth(['patient', 'doctor'
       return res.status(404).json({ error: 'Consultation record not found' });
     }
 
-    if (!enforcePatientOwnershipOrRole(req, res, consultation.patient_phonenumber, ['patient', 'doctor', 'admin'])) return;
+    if (!(await authorizePatientAccess(req, res, consultation.patient_phonenumber, ['patient', 'doctor', 'admin']))) return;
 
     const [patient, doctorProfile] = await Promise.all([
       Patient.findOne({ phone: consultation.patient_phonenumber }).lean(),
       DoctorProfile.findOne({ email: consultation.doctor_email_id }).lean(),
     ]);
+
+    // The override reason lives in the signing audit entry (the note schema has no field for it).
+    let allergyOverride = null;
+    if (consultation.isSigned && consultation.allergyCheckStatus === 'OVERRIDDEN') {
+      const logs = await AuditLog.find({
+        action: 'SIGN_PRESCRIPTION',
+        resourceType: 'ConsultationSummary',
+        resourceId: String(consultation._id),
+      }).lean();
+      const entry = logs
+        .filter((l) => l.details?.allergyOverride === true)
+        .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+      allergyOverride = {
+        reason: entry?.details?.overrideReason || 'Reason not found in audit log',
+        by: entry?.details?.overrideBy || consultation.doctorName || '',
+      };
+    }
 
     const docInstance = compilePrescriptionPDF(
       jsPDF,
@@ -1116,6 +1203,8 @@ router.get('/prescription/pdf/:consultationId', requireAuth(['patient', 'doctor'
         datetime: consultation.datetime,
         triage: consultation.triage,
         isSigned: Boolean(consultation.isSigned),
+        signedAt: consultation.signedAt || null,
+        allergyOverride,
         doctor: {
           name: consultation.doctorName || doctorProfile?.name || 'Doctor name not on file',
           specialty: doctorProfile?.specialty || 'General Medicine & Telehealth',
@@ -1128,7 +1217,7 @@ router.get('/prescription/pdf/:consultationId', requireAuth(['patient', 'doctor'
           gender: patient?.gender || 'N/A',
           phone: consultation.patient_phonenumber,
           bloodType: patient?.bloodType || 'N/A',
-          allergies: patient?.allergies ? [patient.allergies] : [],
+          allergies: mergeAllergies(patient?.allergies) ? mergeAllergies(patient?.allergies).split(', ') : [],
         },
         clinicalData: consultation.summary_data,
       },
@@ -1185,11 +1274,14 @@ router.post('/validate-prescription', requireAuth(['doctor', 'patient', 'admin']
       : Array.isArray(body.prescription)
         ? body.prescription
         : [];
-    let patientAllergies = body.patientAllergies ?? '';
-    if (!patientAllergies && body.patientPhone) {
+    validateOverride(body);
+    let storedAllergies = '';
+    if (body.patientPhone) {
+      if (!(await authorizePatientAccess(req, res, body.patientPhone, ['patient', 'doctor', 'admin']))) return;
       const patient = await Patient.findOne({ phone: String(body.patientPhone).trim() }).lean();
-      patientAllergies = patient?.allergies || '';
+      storedAllergies = patient?.allergies || '';
     }
+    const patientAllergies = mergeAllergies(storedAllergies, body.patientAllergies);
 
     const validation = validateFullPrescription(items, patientAllergies, {
       allergyOverride: body.allergyOverride === true,

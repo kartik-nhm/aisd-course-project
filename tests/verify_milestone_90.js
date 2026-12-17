@@ -384,13 +384,12 @@ async function runMilestone90Verification() {
         );
       }
 
-      // 2b. Schedule X exclusion in /save-note
+      // 2b. Schedule X exclusion in /save-note (a doctor's notes are attributed to the signed-in doctor, never a body doctorEmail)
       const saveSchedXRes = await request('/api/consultation/save-note', {
         method: 'POST',
         token: doctorToken,
         body: {
           patientPhone: '9876543210',
-          doctorEmail: 'dr.rajesh@telehealth.org',
           meetingUuid: `meet-schedx-${Date.now()}`,
           clinicalData: {
             symptoms: ['Severe acute pain', 'Insomnia', 'Cough'],
@@ -416,9 +415,9 @@ async function runMilestone90Verification() {
           `/save-note must exclude ${banned} from saved prescription`
         );
       }
-      assert.strictEqual(saveSchedXRes.data.consultation.doctorName, 'Dr. Rajesh Verma, MBBS', 'DoctorProfile name resolved');
-      assert.strictEqual(saveSchedXRes.data.consultation.doctorRegNumber, 'MCI-29140', 'DoctorProfile regNumber resolved');
-      assert.strictEqual(saveSchedXRes.data.consultation.clinicName, 'Smart Telehealth Clinic', 'DoctorProfile clinicName resolved');
+      assert.strictEqual(saveSchedXRes.data.consultation.doctorName, 'Dr. Priya Sharma, MD', 'DoctorProfile name resolved');
+      assert.strictEqual(saveSchedXRes.data.consultation.doctorRegNumber, 'MCI-54812', 'DoctorProfile regNumber resolved');
+      assert.strictEqual(saveSchedXRes.data.consultation.clinicName, 'Apex Virtual Health Center', 'DoctorProfile clinicName resolved');
 
       // 2c. validateAndSanitizePrescription bounds + Paracetamol > 4000mg/day
       const safetyValidation = validateAndSanitizePrescription([
@@ -467,9 +466,9 @@ async function runMilestone90Verification() {
       assert.strictEqual(pdfRes.headers.get('content-type'), 'application/pdf');
       const pdfText = pdfRes.buffer.toString('latin1');
       assert(pdfText.startsWith('%PDF-'), 'PDF starts with %PDF- signature');
-      assert(pdfText.includes('Dr. Rajesh Verma, MBBS'), 'PDF embeds DoctorProfile name');
-      assert(pdfText.includes('MCI-29140'), 'PDF embeds DoctorProfile regNumber');
-      assert(pdfText.includes('SMART TELEHEALTH CLINIC'), 'PDF embeds DoctorProfile clinicName');
+      assert(pdfText.includes('Dr. Priya Sharma, MD'), 'PDF embeds DoctorProfile name');
+      assert(pdfText.includes('MCI-54812'), 'PDF embeds DoctorProfile regNumber');
+      assert(pdfText.includes('APEX VIRTUAL HEALTH CENTER'), 'PDF embeds DoctorProfile clinicName');
 
       passedSections += 1;
       console.log('  ✔ Schedule X exclusions, dosage/Paracetamol bounds, allergy check, and DoctorProfile PDF verified.\n');
@@ -620,7 +619,11 @@ async function runMilestone90Verification() {
       });
       assert.strictEqual(putNote.status, 200);
       assert.strictEqual(String(putNote.data.consultationId), String(noteId));
-      assert.strictEqual(putNote.data.consultation.isSigned, true);
+      // A client isSigned flag must be ignored: only POST /:id/sign signs.
+      assert.strictEqual(putNote.data.consultation.isSigned, false);
+      const signNote = await request(`/api/consultation/${noteId}/sign`, { method: 'POST', token: doctorToken, body: {} });
+      assert.strictEqual(signNote.status, 200, JSON.stringify(signNote.data));
+      assert.strictEqual(signNote.data.consultation.isSigned, true);
       assert.strictEqual(
         await ConsultationSummary.countDocuments({ meetingUuid }),
         1,

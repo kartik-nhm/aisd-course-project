@@ -167,6 +167,23 @@ function compilePrescriptionPDF(jsPDF, consultation, options = {}) {
 
   cursorY += 30;
 
+  // Allergy override notice: printed when a doctor signed despite a recorded allergy conflict.
+  const override = consultation.allergyOverride;
+  if (override) {
+    const noticeText = `ALLERGY OVERRIDE: signed despite a recorded allergy conflict. Reason: ${override.reason || 'not recorded'}${override.by ? ` (by ${override.by})` : ''}`;
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    const noticeLines = doc.splitTextToSize(noticeText, contentWidth - 8);
+    const noticeH = noticeLines.length * 4 + 4;
+    checkPageBreak(noticeH + 4);
+    doc.setFillColor(254, 242, 242);
+    doc.setDrawColor(220, 38, 38);
+    doc.rect(margin, cursorY, contentWidth, noticeH, 'FD');
+    doc.setTextColor(153, 27, 27);
+    doc.text(noticeLines, margin + 4, cursorY + 5);
+    cursorY += noticeH + 5;
+  }
+
   // 4. Vitals Summary Bar (if available)
   const vitals = clinical.vitals || {};
   const bp = vitals.bloodPressure || vitals.bp || '';
@@ -285,6 +302,10 @@ function compilePrescriptionPDF(jsPDF, consultation, options = {}) {
   } else {
     doc.setTextColor(100, 116, 139);
     doc.text('Digitally Verified Prescriber', pageWidth - margin - 50, signoffY + 8);
+    const signedDate = consultation.signedAt ? new Date(consultation.signedAt) : null;
+    if (signedDate && !Number.isNaN(signedDate.getTime())) {
+      doc.text(`Signed: ${signedDate.toISOString().replace('T', ' ').slice(0, 16)} UTC`, pageWidth - margin - 50, signoffY + 12);
+    }
   }
 
   // Legal Disclaimer Footer

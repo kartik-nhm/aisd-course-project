@@ -60,6 +60,9 @@ async function main() {
     });
     const n1 = await note(phoneA, 'Viral fever', 'Paracetamol', true);
     assert.strictEqual(n1.status, 200, JSON.stringify(n1.data));
+    // save-note never signs; only POST /:id/sign does.
+    const signed1 = await request(`/api/consultation/${n1.data.consultationId}/sign`, { method: 'POST', token: doctor, body: {} });
+    assert.strictEqual(signed1.status, 200, JSON.stringify(signed1.data));
     await new Promise((r) => setTimeout(r, 15));
     const n2 = await note(phoneB, 'Migraine', 'Ibuprofen', false);
     assert.strictEqual(n2.status, 200, JSON.stringify(n2.data));
