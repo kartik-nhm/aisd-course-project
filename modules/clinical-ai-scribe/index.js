@@ -63,6 +63,8 @@ async function processConsultationAudio({
     transcriptionProvider: transcriptionResult.provider || null,
     utterances: transcriptionResult.utterances || [],
     clinicalData: entities,
+    extractionSource: entities?.extractionSource || 'rule-based',
+    needsReview: true,
     triage,
     processedAt: new Date().toISOString(),
   };

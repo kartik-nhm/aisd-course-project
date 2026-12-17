@@ -8,9 +8,9 @@ const consultationSummarySchema = new mongoose.Schema(
     pincode: { type: String, default: '', index: true },
     meetingUuid: { type: String, default: '' },
     triage: {
-      severity: { type: String, enum: ['Low', 'Medium', 'High', 'Critical'], default: 'Medium' },
+      severity: { type: String, enum: ['Unassessed', 'Low', 'Medium', 'High', 'Critical'], default: 'Unassessed' },
       rationale: { type: String, default: '' },
-      recommendedUrgencyHours: { type: Number, default: 24 },
+      recommendedUrgencyHours: { type: Number, default: null },
     },
     summary_data: {
       symptoms: { type: [String], default: [] },
@@ -29,6 +29,7 @@ const consultationSummarySchema = new mongoose.Schema(
         pulse: { type: String, default: '' },
         temperature: { type: String, default: '' },
         spo2: { type: String, default: '' },
+        respiratoryRate: { type: String, default: '' },
       },
       lifestyle_advice: { type: [String], default: [] },
       tests_recommended: { type: [String], default: [] },
