@@ -7,6 +7,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const Patient = require('../models/Patient');
+const User = require('../models/User');
 const { tokenlabChat } = require('../../../../modules/llm/tokenlabClient');
 const { v4: uuidv4 } = require('uuid');
 const { env } = require('../config/env');
@@ -334,13 +335,13 @@ const ROLE_HELP = {
 };
 const plainHelp = (role) => ROLE_HELP[role] || 'I can show which doctors are available, find pharmacies near you and answer health questions. What would you like to know?';
 
-function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null, profilePincode = '', sharedLocation = null, locationFailed = false }) {
+function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null, profilePincode = '', sharedLocation = null, locationFailed = false, accountPhone = '' }) {
   const q = String(message || '').trim();
   const qLower = q.toLowerCase();
   const uiToolMap = new Map((Array.isArray(uiTools) ? uiTools : []).map((t) => [t.name, t]));
   const vacpPincode = vacpState?.params?.pincodeFilter || vacpState?.params?.pincode || '';
   const pincode = extractPincode(q, vacpPincode || '560001');
-  const phone = extractPhone(q, auth?.phone || vacpState?.selections?.patientPhone || '');
+  const phone = extractPhone(q, auth?.phone || accountPhone || vacpState?.selections?.patientPhone || '');
 
   // 1. Clinical sign boundary (highest priority)
   if (isClinicalSignIntent(q)) {
@@ -670,6 +671,15 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     if (!auth) {
       return { unauthorized: true, reason: 'Authentication required to view patient EHR records.' };
     }
+    if (!phone) {
+      // Never call the records tool without a phone number: ask plainly instead of showing a tool error.
+      return {
+        steps: [],
+        infoNote: effectiveRole === 'patient'
+          ? 'I could not find a phone number on your account. Open "My Profile" and add your phone number, then ask again. You can also open "My Records" from the menu.'
+          : 'Tell me the patient\'s 10-digit phone number, for example "show records for 9876543210".',
+      };
+    }
     const steps = [
       {
         kind: 'mcp',
@@ -683,6 +693,7 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
         name: 'ui_load_patient_records',
         targetAgentId: 'records.input.phone',
         args: { phone },
+        description: 'Open the records on this page',
       });
     }
     return { steps };
@@ -881,6 +892,19 @@ router.post('/stream', async (req, res) => {
     }
   });
 
+  // The signed-in patient's own phone number, even when the sign-in token does not carry it.
+  let accountPhone = '';
+  if (req.auth?.role === 'patient') {
+    accountPhone = String(req.auth.phone || '').trim();
+    if (!accountPhone && /^\+?\d{8,15}$/.test(String(req.auth.subject || ''))) accountPhone = String(req.auth.subject);
+    if (!accountPhone && req.auth.email) {
+      try {
+        const account = await User.findOne({ email: String(req.auth.email).toLowerCase().trim() }).lean();
+        accountPhone = String(account?.phone || '').trim();
+      } catch (_e) {}
+    }
+  }
+
   // A signed-in patient's saved pincode lets "nearest pharmacy" work without retyping it.
   let profilePincode = '';
   if (req.auth?.role === 'patient' && !/\b\d{6}\b/.test(String(message || ''))) {
@@ -902,6 +926,7 @@ router.post('/stream', async (req, res) => {
     profilePincode,
     sharedLocation,
     locationFailed: Boolean(clientLocationFailed),
+    accountPhone,
   });
 
   if (deterministic.unauthorized) {
@@ -992,7 +1017,7 @@ router.post('/stream', async (req, res) => {
           description: step.description || `Execute page UI action ${step.name}`,
         });
         // Plain wording for people; the plan's note explains what happens next.
-        if (!step.description) summaryLines.push(`Ran page action "${step.name}".`);
+        if (!step.description) summaryLines.push(`Done: ${String(step.name).replace(/^ui_/, '').replace(/_/g, ' ')}.`);
         continue;
       }
 

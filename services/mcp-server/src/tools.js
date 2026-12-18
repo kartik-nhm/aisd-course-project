@@ -374,6 +374,7 @@ const TOOL_DEFINITIONS = [
         toolName: 'extract_clinical_scribe',
         delegatedBy: ctx.auth?.subject || 'anonymous',
         requestId: ctx.requestId,
+        timeoutMs: 120000, // the scribe may try several models, each up to a minute
       });
 
       if (!res.ok) return { ok: false, status: res.status, error: res.error, result: res.data };

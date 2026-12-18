@@ -64,6 +64,14 @@ async function names(role) {
   assert(!/JWT|HMAC|nonce|RBAC/i.test(help.infoNote), 'help text has no technical jargon');
   console.log('  ok  doctor questions match plurals and typos; unknown questions and "help" get plain guidance');
 
+  let rp = buildDeterministicPlan({ message: 'Show my health records', route: '/patient/consultation', effectiveRole: 'patient', auth: { role: 'patient', email: 'x@y.test' }, accountPhone: '9000000001' });
+  assert.strictEqual(rp.steps[0].name, 'get_patient_ehr');
+  assert.strictEqual(rp.steps[0].args.patientPhone, '9000000001', 'uses the account phone when the token has none');
+  rp = buildDeterministicPlan({ message: 'Show my health records', route: '/', effectiveRole: 'patient', auth: { role: 'patient', email: 'x@y.test' } });
+  assert.strictEqual(rp.steps.length, 0, 'no phone: asks instead of calling the tool with nothing');
+  assert(/phone number/.test(rp.infoNote) && !/patientPhone/.test(rp.infoNote));
+  console.log('  ok  "show my records" finds the patient\'s own phone, or asks plainly; no raw tool error');
+
   const locTools = [{ name: 'ui_get_user_location', risk: 'read' }];
   np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, uiTools: locTools });
   assert.strictEqual(np.steps[0].name, 'ui_get_user_location', 'asks the browser for the location');
