@@ -72,8 +72,8 @@ const NAV_GROUPS = [
         agentId: 'nav.link.profile',
       },
       {
-        label: 'Find a Pharmacy',
-        description: 'Nearby shops and medicines',
+        label: 'Nearby Pharmacies',
+        description: 'Find shops and medicines near you',
         href: '/patient/pharmacies',
         icon: MapPin,
         agentId: 'nav.link.find-pharmacy',
@@ -273,6 +273,8 @@ export default function Header() {
   const showHomeLink = !user || normalizedRole === 'admin';
   const isGroupRestricted = (group) =>
     Boolean(user && normalizedRole && Array.isArray(group.allowedRoles) && !group.allowedRoles.includes(normalizedRole));
+  // A signed-in person only sees the menus they can use (no greyed-out ones); visitors and admins see all.
+  const visibleGroups = NAV_GROUPS.filter((group) => !isGroupRestricted(group));
 
   const navBase = 'min-h-12 px-4 rounded-xl text-lg font-semibold whitespace-nowrap inline-flex items-center gap-2 border-2';
   const navActive = 'bg-blue-50 text-blue-900 border-blue-700';
@@ -312,7 +314,7 @@ export default function Header() {
               </Link>
               )}
 
-              {NAV_GROUPS.map((group) => {
+              {visibleGroups.map((group) => {
                 const GroupIcon = group.icon;
                 const restricted = isGroupRestricted(group);
                 const isGroupActive = !restricted && pathname.startsWith(group.matchPrefix);
@@ -396,6 +398,20 @@ export default function Header() {
                   </div>
                 );
               })}
+              {normalizedRole === 'patient' && (
+                <Link
+                  href="/patient/pharmacies"
+                  aria-current={pathname.startsWith('/patient/pharmacies') ? 'page' : undefined}
+                  data-agent-id="nav.link.nearby-pharmacies-bar"
+                  data-agent-action="navigate"
+                  data-agent-risk="read"
+                  data-agent-label="Navigate to Nearby Pharmacies"
+                  className={`${navBase} ${pathname.startsWith('/patient/pharmacies') ? navActive : navIdle}`}
+                >
+                  <MapPin className="w-5 h-5 shrink-0" aria-hidden="true" />
+                  <span>Nearby Pharmacies</span>
+                </Link>
+              )}
             </nav>
           </div>
 
@@ -609,7 +625,7 @@ export default function Header() {
             </Link>
             )}
 
-            {NAV_GROUPS.map((group) => {
+            {visibleGroups.map((group) => {
               const restricted = isGroupRestricted(group);
               return (
                 <div key={group.id} className="space-y-2">

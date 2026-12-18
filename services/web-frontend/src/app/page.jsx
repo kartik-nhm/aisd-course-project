@@ -16,6 +16,7 @@ const ROLE_PATHS = [
     primary: { label: 'See a doctor', href: '/patient/consultation' },
     others: [
       { label: 'Ask a health question', href: '/patient/chat' },
+      { label: 'Nearby pharmacies', href: '/patient/pharmacies' },
       { label: 'My health records', href: '/patient/records' },
     ],
   },

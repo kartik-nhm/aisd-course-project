@@ -22,6 +22,7 @@ import {
   ExternalLink,
   Loader2,
   Radio,
+  MapPin,
 } from 'lucide-react';
 import Link from 'next/link';
 import {
@@ -1013,6 +1014,13 @@ export default function PatientConsultationPage() {
             >
               <FileText className="w-5 h-5 text-blue-700" />
               My records
+            </Link>
+            <Link
+              href="/patient/pharmacies"
+              className="min-h-12 px-5 rounded-xl bg-white hover:bg-slate-100 text-lg font-semibold text-slate-900 flex items-center gap-2 border border-slate-300 transition"
+            >
+              <MapPin className="w-5 h-5 text-blue-700" />
+              Nearby pharmacies
             </Link>
           </div>
         </div>
