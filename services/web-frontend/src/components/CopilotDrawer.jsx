@@ -43,6 +43,61 @@ const ROLE_STARTERS = {
   ],
 };
 
+/** Turns **bold** into real bold text (built from React elements, never raw HTML). */
+function renderInline(text, keyPrefix) {
+  const parts = String(text).split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) =>
+    /^\*\*[^*]+\*\*$/.test(part) ? (
+      <strong key={`${keyPrefix}-${i}`} className="font-bold">{part.slice(2, -2)}</strong>
+    ) : (
+      <React.Fragment key={`${keyPrefix}-${i}`}>{part}</React.Fragment>
+    )
+  );
+}
+
+/** Shows the assistant's plain-text answers as paragraphs, bullet lists and numbered lists. */
+function RichText({ text }) {
+  const lines = String(text || '').split(/\r?\n/);
+  const blocks = [];
+  let list = null;
+  const flush = () => {
+    if (list) { blocks.push(list); list = null; }
+  };
+  lines.forEach((raw, idx) => {
+    const line = raw.trimEnd();
+    const bullet = line.match(/^\s*(?:[-*•])\s+(.*)$/);
+    const numbered = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+    if (bullet || numbered) {
+      const ordered = Boolean(numbered);
+      if (!list || list.ordered !== ordered) { flush(); list = { type: 'list', ordered, items: [] }; }
+      list.items.push((bullet || numbered)[bullet ? 1 : 2]);
+      return;
+    }
+    flush();
+    if (line.trim() === '') return;
+    blocks.push({ type: 'p', text: line, key: idx });
+  });
+  flush();
+
+  return (
+    <div className="space-y-3">
+      {blocks.map((b, i) =>
+        b.type === 'p' ? (
+          <p key={i}>{renderInline(b.text, `p${i}`)}</p>
+        ) : b.ordered ? (
+          <ol key={i} className="list-decimal pl-6 space-y-2">
+            {b.items.map((it, j) => <li key={j}>{renderInline(it, `o${i}-${j}`)}</li>)}
+          </ol>
+        ) : (
+          <ul key={i} className="list-disc pl-6 space-y-2">
+            {b.items.map((it, j) => <li key={j}>{renderInline(it, `u${i}-${j}`)}</li>)}
+          </ul>
+        )
+      )}
+    </div>
+  );
+}
+
 function getRiskBadgeStyle(risk) {
   if (risk === 'clinical-sign') {
     return 'bg-red-50 text-red-900 border-red-300';
@@ -350,8 +405,11 @@ export default function CopilotDrawer() {
                     </div>
                   )}
 
-                  <div className="whitespace-pre-wrap break-words">
-                    {msg.content ||
+                  <div className="break-words">
+                    {msg.content ? (
+                      isUser ? <span className="whitespace-pre-wrap">{msg.content}</span> : <RichText text={msg.content} />
+                    ) : null}
+                    {!msg.content &&
                       (msg.streaming ? (
                         <span className="inline-flex items-center gap-2 text-slate-700">
                           <Loader2 className="w-5 h-5 animate-spin text-blue-700" aria-hidden="true" />
