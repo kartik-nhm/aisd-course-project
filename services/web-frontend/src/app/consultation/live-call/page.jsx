@@ -54,7 +54,7 @@ function VideoCallContent() {
   const [sentToDoctor, setSentToDoctor] = useState(false);
 
   useEffect(() => {
-    const urlMeetingId = searchParams.get('meetingId') || searchParams.get('roomId') || `TeleHealth-${Date.now().toString(36)}`;
+    const urlMeetingId = searchParams.get('meetingId') || searchParams.get('roomId') || `TeleHealth${Date.now().toString(36)}`;
     const urlPhone = searchParams.get('phone') || searchParams.get('phnumber') || searchParams.get('patientPhone') || '';
     const urlEmail = searchParams.get('email') || searchParams.get('doctor_email') || searchParams.get('doctorEmail') || '';
     const urlRole = searchParams.get('role') || 'patient';
@@ -199,7 +199,7 @@ function VideoCallContent() {
         // Clear previous container nodes if re-initializing
         jitsiContainer.current.innerHTML = '';
 
-        const cleanRoom = meetingId.replace(/[^a-zA-Z0-9_-]/g, '');
+        const cleanRoom = meetingId.replace(/[^a-zA-Z0-9]/g, '');
 
         try {
           const api = new window.JitsiMeetExternalAPI(JITSI_DOMAIN, {

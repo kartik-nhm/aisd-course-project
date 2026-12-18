@@ -27,8 +27,8 @@ function createConsultationRoom({
   jitsiDomain = process.env.NEXT_PUBLIC_JITSI_DOMAIN || 'meet.codequantum.in',
   customRoomId = null,
 }) {
-  const roomId = customRoomId || `TeleHealth-${generateUuid().slice(0, 12)}`;
-  const cleanRoomName = roomId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const roomId = customRoomId || `TeleHealth${generateUuid().replace(/-/g, '').slice(0, 12)}`;
+  const cleanRoomName = roomId.replace(/[^a-zA-Z0-9]/g, '');
 
   return {
     meetingUuid: generateUuid(),
@@ -87,7 +87,8 @@ class DoctorAvailabilityRegistry {
     activeDoctorSessions.delete(key);
   }
 
-  static isAvailable(doctorEmail, timeoutMs = 60000) {
+  // 90s: the page sends a heartbeat every 30s, and browsers slow timers in background tabs.
+  static isAvailable(doctorEmail, timeoutMs = 90000) {
     const key = String(doctorEmail || '').toLowerCase().trim();
     const session = activeDoctorSessions.get(key);
     if (!session || !session.available) return false;

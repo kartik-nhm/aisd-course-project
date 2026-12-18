@@ -79,7 +79,9 @@ const room = createConsultationRoom({
   jitsiDomain: 'meet.codequantum.in',
 });
 assert(room.meetingUuid.length > 0);
-assert(room.roomUrl.startsWith('https://meet.codequantum.in/TeleHealth-'));
+assert(room.roomUrl.startsWith('https://meet.codequantum.in/TeleHealth'));
+// The Jitsi server answers 404 for room names with a hyphen or underscore: keep them letters and digits only.
+assert(/^[A-Za-z0-9]+$/.test(room.roomId), 'room name must be letters and digits only');
 console.log('✓ createConsultationRoom generates valid WebRTC consultation session.');
 
 DoctorAvailabilityRegistry.setAvailable('dr.smith@telehealth.local');

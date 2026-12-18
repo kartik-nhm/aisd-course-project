@@ -102,6 +102,10 @@ export default function PatientConsultationPage() {
   const [callSignalStatus, setCallSignalStatus] = useState(null); // 'ringing' | 'accepted' | 'rejected' | null
   const [callSignalMessage, setCallSignalMessage] = useState('');
   const [isEmergency, setIsEmergency] = useState(false);
+  // Rejoin support (Health-Desk pattern): the room survives a hang-up, a dropped connection or a page reload.
+  const [callLeft, setCallLeft] = useState(false);
+  const [jitsiSession, setJitsiSession] = useState(0);
+  const [resumableCall, setResumableCall] = useState(null);
 
   // Jitsi, STOMP & Web Audio Refs
   const jitsiContainerRef = useRef(null);
@@ -360,10 +364,43 @@ export default function PatientConsultationPage() {
       .then((data) => {
         if (data.doctors && data.doctors.length > 0) {
           setDoctors(data.doctors);
-          setSelectedDoctor(data.doctors[0]);
+          setSelectedDoctor(data.doctors.find((d) => d.isAvailable) || data.doctors[0]);
         }
       })
       .catch(() => {});
+  }, []);
+
+  // Keep availability fresh without relying on the live socket: re-check every 5s and when the tab regains focus.
+  // Only the Available/Busy flag is merged, so the doctor the patient picked stays selected.
+  useEffect(() => {
+    let stopped = false;
+    const refresh = async () => {
+      try {
+        const res = await fetch(`${BACKEND_BASE_URL}/api/consultation/doctors`, { cache: 'no-store' });
+        const data = await res.json();
+        if (stopped || !Array.isArray(data?.doctors)) return;
+        const flags = new Map(data.doctors.map((d) => [String(d.email || '').toLowerCase().trim(), Boolean(d.isAvailable)]));
+        const merge = (d) => {
+          const key = String(d?.email || '').toLowerCase().trim();
+          return flags.has(key) && flags.get(key) !== Boolean(d.isAvailable) ? { ...d, isAvailable: flags.get(key) } : d;
+        };
+        setDoctors((prev) => {
+          const next = prev.map(merge);
+          return next.some((d, i) => d !== prev[i]) ? next : prev;
+        });
+        setSelectedDoctor((prev) => (prev ? merge(prev) : prev));
+      } catch (_e) {}
+    };
+    const timer = setInterval(refresh, 5000);
+    const onFocus = () => refresh();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
   }, []);
 
   // Sync transcript when patient name or scenario changes
@@ -464,7 +501,7 @@ export default function PatientConsultationPage() {
 
       if (window.JitsiMeetExternalAPI && jitsiContainerRef.current) {
         jitsiContainerRef.current.innerHTML = '';
-        const cleanRoom = roomData.roomId.replace(/[^a-zA-Z0-9_-]/g, '');
+        const cleanRoom = roomData.roomId.replace(/[^a-zA-Z0-9]/g, '');
 
         try {
           const api = new window.JitsiMeetExternalAPI(JITSI_DOMAIN, {
@@ -511,12 +548,15 @@ export default function PatientConsultationPage() {
           jitsiApiRef.current = api;
 
           api.addEventListeners({
-            videoConferenceLeft: async () => {
-              endCallAndScribe();
+            // Leaving the room (hang-up, dropped connection, kicked) pauses the visit instead of ending it,
+            // so the patient can rejoin the same room. Only "Complete Consultation" ends it.
+            videoConferenceLeft: () => {
+              if (!hasEndedRef.current) setCallLeft(true);
             },
-            readyToClose: async () => {
-              endCallAndScribe();
+            readyToClose: () => {
+              if (!hasEndedRef.current) setCallLeft(true);
             },
+            videoConferenceJoined: () => setCallLeft(false),
           });
 
           jitsiContainerRef.current.api = api;
@@ -536,18 +576,67 @@ export default function PatientConsultationPage() {
     return () => {
       isDisposed = true;
       if (retryTimer) clearTimeout(retryTimer);
-      if (recordingRef.current) {
-        stopRecording();
-      }
+      // The recording is not stopped here: a rejoin remounts Jitsi and must keep the same recording.
       if (jitsiContainerRef.current?.api) {
         try {
           jitsiContainerRef.current.api.dispose();
         } catch (_e) {}
       }
     };
-  }, [callActive, roomData]);
+  }, [callActive, roomData, jitsiSession]);
+
+  // Stop the microphone only when the page itself goes away.
+  useEffect(() => () => {
+    if (recordingRef.current) stopRecording();
+  }, []);
+
+  const ACTIVE_CALL_KEY = 'telehealth_active_call';
+  const rememberCall = (room, doctor) => {
+    try {
+      localStorage.setItem(ACTIVE_CALL_KEY, JSON.stringify({
+        roomId: room.roomId,
+        roomUrl: room.roomUrl,
+        doctorEmail: doctor?.email || '',
+        doctorName: doctor?.name || '',
+        patientPhone,
+        savedAt: Date.now(),
+      }));
+    } catch (_e) {}
+  };
+  const forgetCall = () => {
+    try { localStorage.removeItem(ACTIVE_CALL_KEY); } catch (_e) {}
+    setResumableCall(null);
+  };
+
+  // On load, offer to rejoin a call that was not finished (kept for 3 hours).
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(ACTIVE_CALL_KEY) || 'null');
+      if (saved?.roomId && Date.now() - Number(saved.savedAt || 0) < 3 * 3600 * 1000) setResumableCall(saved);
+      else if (saved) localStorage.removeItem(ACTIVE_CALL_KEY);
+    } catch (_e) {}
+  }, []);
+
+  const rejoinCall = (saved = resumableCall) => {
+    if (!saved?.roomId) return;
+    const doc = doctors.find((d) => String(d.email || '').toLowerCase() === String(saved.doctorEmail || '').toLowerCase());
+    if (doc) setSelectedDoctor(doc);
+    hasEndedRef.current = false;
+    setRoomData({ roomId: saved.roomId, roomUrl: saved.roomUrl });
+    setCallLeft(false);
+    setScribeError('');
+    setConsultationResult(null);
+    setCallActive(true);
+    setJitsiSession((n) => n + 1);
+    setResumableCall(null);
+  };
 
   const startCall = async () => {
+    if (selectedDoctor && !selectedDoctor.isAvailable) {
+      setCallSignalStatus('rejected');
+      setCallSignalMessage(`${selectedDoctor.name || 'This doctor'} is offline right now. Choose a doctor marked Available.`);
+      return;
+    }
     hasEndedRef.current = false;
     setAudioSentToDoctor(false);
     setScribeError('');
@@ -555,7 +644,7 @@ export default function PatientConsultationPage() {
     setCallSignalStatus('ringing');
     setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'attending physician'} via STOMP...`);
 
-    const fallbackRoomId = `TeleHealth-${Date.now().toString(36)}`;
+    const fallbackRoomId = `TeleHealth${Date.now().toString(36)}`;
     let createdRoom = {
       roomId: fallbackRoomId,
       roomUrl: `https://${JITSI_DOMAIN}/${fallbackRoomId}`,
@@ -581,6 +670,7 @@ export default function PatientConsultationPage() {
       // Keep fallback room
     } finally {
       setRoomData(createdRoom);
+      rememberCall(createdRoom, selectedDoctor);
 
       if (stompClientRef.current?.connected) {
         stompClientRef.current.publish({
@@ -608,6 +698,8 @@ export default function PatientConsultationPage() {
   const endCallAndScribe = async () => {
     if (hasEndedRef.current) return;
     hasEndedRef.current = true;
+    forgetCall();
+    setCallLeft(false);
     setCallActive(false);
     setScribeProcessing(true);
 
@@ -912,6 +1004,23 @@ export default function PatientConsultationPage() {
             </Link>
           </div>
         </div>
+
+        {/* Rejoin an unfinished call after a reload or a dropped connection */}
+        {!callActive && resumableCall && (
+          <div role="status" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-5 py-4">
+            <p className="text-sm text-slate-100">
+              Your call with {resumableCall.doctorName || 'your doctor'} is still open.
+            </p>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => rejoinCall()} data-agent-id="consult.btn.rejoin-saved" className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold">
+                Rejoin call
+              </button>
+              <button type="button" onClick={forgetCall} className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* STAGE 1: Intake & Setup */}
         {!callActive && !scribeProcessing && !consultationResult && (
@@ -1223,7 +1332,7 @@ export default function PatientConsultationPage() {
                 <button
                   type="button"
                   onClick={startCall}
-                  disabled={isCreatingRoom || isEmergency}
+                  disabled={isCreatingRoom || isEmergency || !selectedDoctor?.isAvailable}
                   data-agent-id="consult.btn.start-call"
                   data-agent-action="start-call"
                   data-agent-risk="write"
@@ -1242,6 +1351,11 @@ export default function PatientConsultationPage() {
                     </>
                   )}
                 </button>
+                {selectedDoctor && !selectedDoctor.isAvailable && (
+                  <p role="status" className="mt-3 text-xs text-amber-300">
+                    {selectedDoctor.name} is offline. Pick a doctor marked Available, or ask them to open Doctor Hub and switch on Available.
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -1287,7 +1401,7 @@ export default function PatientConsultationPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    const clean = (roomData?.roomId || `TeleHealth-${Date.now().toString(36)}`).replace(/[^a-zA-Z0-9_-]/g, '');
+                    const clean = (roomData?.roomId || `TeleHealth${Date.now().toString(36)}`).replace(/[^a-zA-Z0-9]/g, '');
                     window.open(
                       `/consultation/live-call?meetingId=${clean}&patientPhone=${patientPhone}&doctorEmail=${selectedDoctor?.email}&role=patient&name=${encodeURIComponent(patientName)}&allergies=${encodeURIComponent(allergies)}`,
                       '_blank'
@@ -1318,6 +1432,33 @@ export default function PatientConsultationPage() {
                 className="w-full h-full bg-black"
                 style={{ minHeight: '540px' }}
               />
+              {callLeft && (
+                <div role="dialog" aria-label="You left the call" className="absolute inset-0 flex items-center justify-center bg-slate-950/90 p-6">
+                  <div className="max-w-md text-center">
+                    <h3 className="text-lg font-semibold text-white">You are out of the call</h3>
+                    <p className="mt-2 text-sm text-slate-300">
+                      The room is still open for {selectedDoctor?.name || 'your doctor'}. Rejoin to carry on, or finish to create the visit note.
+                    </p>
+                    <div className="mt-5 flex flex-wrap justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => { setCallLeft(false); setJitsiSession((n) => n + 1); }}
+                        data-agent-id="consult.btn.rejoin"
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+                      >
+                        Rejoin call
+                      </button>
+                      <button
+                        type="button"
+                        onClick={endCallAndScribe}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-sm font-semibold"
+                      >
+                        Finish consultation
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Bottom Call Controls & Ambient Scribing End Action */}

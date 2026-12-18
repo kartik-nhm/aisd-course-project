@@ -143,6 +143,10 @@ export default function DoctorQueuePage() {
   const [meetingId, setMeetingId] = useState('');
   const [isConnectingCall, setIsConnectingCall] = useState(false);
   const [inCall, setInCall] = useState(false);
+  // Rejoin support: a dropped connection, hang-up or reload no longer ends the call for good.
+  const [docCallLeft, setDocCallLeft] = useState(false);
+  const [docJitsiSession, setDocJitsiSession] = useState(0);
+  const [resumableDocCall, setResumableDocCall] = useState(null);
   const [callDuration, setCallDuration] = useState(0);
   const [activeTab, setActiveTab] = useState('scribe'); // 'scribe' | 'rx'
   const [, setRecording] = useState(false);
@@ -342,12 +346,48 @@ export default function DoctorQueuePage() {
     };
   }, [doctorEmail, token]);
 
+  const DOC_CALL_KEY = 'telehealth_doctor_active_call';
+  const rememberDocCall = (roomId, patient) => {
+    try {
+      localStorage.setItem(DOC_CALL_KEY, JSON.stringify({
+        meetingId: roomId,
+        patientPhone: patient?.phone || '',
+        patientName: patient?.name || '',
+        savedAt: Date.now(),
+      }));
+    } catch (_e) {}
+  };
+  const forgetDocCall = () => {
+    try { localStorage.removeItem(DOC_CALL_KEY); } catch (_e) {}
+    setResumableDocCall(null);
+  };
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DOC_CALL_KEY) || 'null');
+      if (saved?.meetingId && Date.now() - Number(saved.savedAt || 0) < 3 * 3600 * 1000) setResumableDocCall(saved);
+      else if (saved) localStorage.removeItem(DOC_CALL_KEY);
+    } catch (_e) {}
+  }, []);
+  const rejoinDocCall = (saved = resumableDocCall) => {
+    if (!saved?.meetingId) return;
+    const match = queue.find((q) => q.phone === saved.patientPhone);
+    if (match) handleSelectPatient(match);
+    hasEndedRef.current = false;
+    setMeetingId(saved.meetingId);
+    setDocCallLeft(false);
+    setInCall(true);
+    setDocJitsiSession((n) => n + 1);
+    setResumableDocCall(null);
+  };
+
   const acceptIncomingCall = () => {
     if (!incomingCall) return;
     const matchedPatient = queue.find((q) => q.phone === incomingCall.phone || q.meetingUuid === incomingCall.roomId) || incomingCall;
     handleSelectPatient(matchedPatient);
     hasEndedRef.current = false;
     setMeetingId(incomingCall.roomId);
+    rememberDocCall(incomingCall.roomId, matchedPatient);
+    setDocCallLeft(false);
     setInCall(true);
 
     if (stompClientRef.current?.connected) {
@@ -440,12 +480,14 @@ export default function DoctorQueuePage() {
         }),
       });
       const data = await res.json();
-      const roomId = data.room?.roomId || `TeleHealth-${activePatient.phone}-${Date.now().toString(36)}`;
+      const roomId = data.room?.roomId || `TeleHealth${activePatient.phone}${Date.now().toString(36)}`;
       setMeetingId(roomId);
+      rememberDocCall(roomId, activePatient);
       setInCall(true);
     } catch (_e) {
-      const fallbackId = `TeleHealth-${activePatient.phone}-${Date.now().toString(36)}`;
+      const fallbackId = `TeleHealth${activePatient.phone}${Date.now().toString(36)}`;
       setMeetingId(fallbackId);
+      rememberDocCall(fallbackId, activePatient);
       setInCall(true);
     } finally {
       setIsConnectingCall(false);
@@ -455,6 +497,8 @@ export default function DoctorQueuePage() {
   const disconnectCall = async () => {
     if (hasEndedRef.current) return;
     hasEndedRef.current = true;
+    forgetDocCall();
+    setDocCallLeft(false);
     setInCall(false);
     finishOwnRecording();
     if (jitsiDocApiRef.current) {
@@ -476,7 +520,7 @@ export default function DoctorQueuePage() {
 
       if (window.JitsiMeetExternalAPI && jitsiDocContainerRef.current) {
         jitsiDocContainerRef.current.innerHTML = '';
-        const cleanRoom = meetingId.replace(/[^a-zA-Z0-9_-]/g, '');
+        const cleanRoom = meetingId.replace(/[^a-zA-Z0-9]/g, '');
 
         try {
           const api = new window.JitsiMeetExternalAPI(JITSI_DOMAIN, {
@@ -518,12 +562,14 @@ export default function DoctorQueuePage() {
           jitsiDocApiRef.current = api;
 
           api.addEventListeners({
-            videoConferenceLeft: async () => {
-              disconnectCall();
+            // Leaving the room (connection drop, hang-up) pauses the call; "End call" finishes it.
+            videoConferenceLeft: () => {
+              if (!hasEndedRef.current) setDocCallLeft(true);
             },
-            readyToClose: async () => {
-              disconnectCall();
+            readyToClose: () => {
+              if (!hasEndedRef.current) setDocCallLeft(true);
             },
+            videoConferenceJoined: () => setDocCallLeft(false),
           });
 
           jitsiDocContainerRef.current.api = api;
@@ -543,14 +589,18 @@ export default function DoctorQueuePage() {
     return () => {
       isDisposed = true;
       if (retryTimer) clearTimeout(retryTimer);
-      finishOwnRecording();
+      // Recording continues across a rejoin; it is finished by disconnectCall or when the page closes.
       if (jitsiDocContainerRef.current?.api) {
         try {
           jitsiDocContainerRef.current.api.dispose();
         } catch (_e) {}
       }
     };
-  }, [inCall, meetingId]);
+  }, [inCall, meetingId, docJitsiSession]);
+
+  useEffect(() => () => {
+    if (recordingRef.current) finishOwnRecording();
+  }, []);
 
   // Records only the doctor's own microphone. The patient's page records theirs and the server merges both.
   const startDocRecording = async () => {
@@ -1394,6 +1444,15 @@ export default function DoctorQueuePage() {
 
             {/* Video Call Pane */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 overflow-hidden">
+              {!inCall && resumableDocCall && (
+                <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5">
+                  <span className="text-xs text-slate-100">Your call{resumableDocCall.patientName ? ` with ${resumableDocCall.patientName}` : ''} is still open.</span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => rejoinDocCall()} data-agent-id="doctor.btn.rejoin-saved" className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Rejoin call</button>
+                    <button type="button" onClick={forgetDocCall} className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-xs">Dismiss</button>
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                   <Video className="w-3.5 h-3.5 text-blue-400" />
@@ -1414,6 +1473,15 @@ export default function DoctorQueuePage() {
                       className="w-full h-full bg-black"
                       style={{ minHeight: '320px' }}
                     />
+                    {docCallLeft && (
+                      <div role="dialog" aria-label="You left the call" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-950/90 p-4 text-center">
+                        <p className="text-sm text-slate-100">You are out of the call. The patient can still wait in the room.</p>
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => { setDocCallLeft(false); setDocJitsiSession((n) => n + 1); }} data-agent-id="doctor.btn.rejoin" className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Rejoin call</button>
+                          <button type="button" onClick={disconnectCall} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold">End call</button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-2 pt-1">

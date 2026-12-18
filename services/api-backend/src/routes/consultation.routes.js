@@ -171,6 +171,12 @@ router.post('/room/create', requireAuth(['patient', 'doctor', 'admin']), async (
     const resolvedDoctor = String(doctorEmail || (req.auth?.role === 'doctor' ? req.auth.email : '') || '').toLowerCase().trim();
     if (!resolvedPhone) return res.status(400).json({ error: 'patientPhone is required' });
     if (!resolvedDoctor) return res.status(400).json({ error: 'doctorEmail is required: choose an available doctor' });
+    if (req.auth?.role === 'patient' && !DoctorAvailabilityRegistry.isAvailable(resolvedDoctor)) {
+      return res.status(409).json({
+        code: 'DOCTOR_UNAVAILABLE',
+        error: 'This doctor is offline right now. Choose a doctor marked Available, or try again later.',
+      });
+    }
 
     const room = createConsultationRoom({
       patientPhone: resolvedPhone,
@@ -224,7 +230,9 @@ router.post('/doctor-availability/set', requireRoleIfAuthenticated(['doctor']), 
 router.post('/doctor-availability/heartbeat', requireRoleIfAuthenticated(['doctor']), (req, res) => {
   const email = req.auth?.email || req.query.email || req.body?.email;
   if (email) {
-    DoctorAvailabilityRegistry.extendAvailability(email);
+    // A heartbeat only comes from a doctor page that is switched on, so it also re-registers a
+    // doctor the server forgot (for example after an API restart) instead of leaving them 'Busy'.
+    DoctorAvailabilityRegistry.setAvailable(email);
     broadcastDoctorAvailability(req, email, true);
   }
   return res.json({ status: 'extended', email });

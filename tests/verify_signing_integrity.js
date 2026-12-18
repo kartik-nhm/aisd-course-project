@@ -222,6 +222,13 @@ async function main() {
     });
     assert.strictEqual(doctorStarted.status, 200);
     assert.strictEqual((await request(`/api/consultation/records/${roomPhone}`, { token: docRoom })).status, 403, 'a doctor-started room grants nothing');
+    const offlineAttempt = await request('/api/consultation/room/create', {
+      method: 'POST', token: patientToken(roomPhone), body: { doctorEmail: 'signing.room@example.test' },
+    });
+    assert.strictEqual(offlineAttempt.status, 409, 'an offline doctor cannot be called');
+    assert.strictEqual(offlineAttempt.data.code, 'DOCTOR_UNAVAILABLE');
+    assert.strictEqual((await request(`/api/consultation/records/${roomPhone}`, { token: docRoom })).status, 403, 'a refused call grants nothing');
+    require('../modules/telehealth-signaling').DoctorAvailabilityRegistry.setAvailable('signing.room@example.test');
     const patientStarted = await request('/api/consultation/room/create', {
       method: 'POST', token: patientToken(roomPhone), body: { doctorEmail: 'signing.room@example.test' },
     });
