@@ -54,7 +54,10 @@ async function names(role) {
   const unknown = buildDeterministicPlan({ message: 'blah blah', route: '/', effectiveRole: 'patient', auth: pAuth, vacpCapabilities: { actions: [], entities: [] } });
   assert.strictEqual(unknown.steps.length, 0, 'unrecognised questions get help text, not a technical capabilities dump');
   assert(/doctors are available/.test(unknown.infoNote));
-  console.log('  ok  doctor questions match plurals and typos; unknown questions get helpful guidance');
+  const help = buildDeterministicPlan({ message: 'hello can you help me', route: '/', effectiveRole: 'patient', auth: pAuth, vacpCapabilities: { actions: [], entities: [] } });
+  assert.strictEqual(help.steps.length, 0);
+  assert(!/JWT|HMAC|nonce|RBAC/i.test(help.infoNote), 'help text has no technical jargon');
+  console.log('  ok  doctor questions match plurals and typos; unknown questions and "help" get plain guidance');
 
   const locTools = [{ name: 'ui_get_user_location', risk: 'read' }];
   np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, uiTools: locTools });

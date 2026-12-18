@@ -327,6 +327,13 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
 /**
  * Deterministic role-aware planner guaranteeing fast, reliable execution offline.
  */
+const ROLE_HELP = {
+  patient: 'I can show which doctors are available now, find pharmacies near you, answer health questions, and open your records. For example, try "Which doctors are available?" or "Pharmacies near me".',
+  doctor: 'I can show your waiting patients, check a prescription for allergy problems, and open a patient\'s records. For example, try "Check amoxicillin 500mg for allergies".',
+  pharmacist: 'I can show disease alerts in your area, tell you which medicines are running low, and help you restock. For example, try "What is running low?" or "Show health alerts".',
+};
+const plainHelp = (role) => ROLE_HELP[role] || 'I can show which doctors are available, find pharmacies near you and answer health questions. What would you like to know?';
+
 function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null, profilePincode = '', sharedLocation = null }) {
   const q = String(message || '').trim();
   const qLower = q.toLowerCase();
@@ -708,32 +715,14 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     return { steps };
   }
 
-  // 6. General / Guest capability & safety boundary explanation
-  if (/\b(tools?|capabilities|available|navigate|safety|boundaries|help)\b/i.test(q)) {
-    return {
-      steps: [
-        {
-          kind: 'mcp',
-          name: 'vacp_capabilities',
-          args: { route, role: effectiveRole },
-        },
-      ],
-      infoNote:
-        'Clinical AI Copilot enforces role-based access control (JWT + HMAC X-Agent-Actor), server-issued confirmation nonces for write operations, and a strict clinical-sign boundary ensuring only an attending physician can sign prescriptions.',
-    };
+  // 6. "What can you do / help": plain guidance for the person's role (no technical details).
+  if (/\b(tools?|capabilities|what can you do|help|safety|boundaries)\b/i.test(q)) {
+    return { steps: [], infoNote: plainHelp(effectiveRole) };
   }
 
   // Fallback for general queries: a helpful reply for the person's role, not a technical dump.
   if (vacpCapabilities) {
-    const HELP = {
-      patient: 'I can show which doctors are available now, find pharmacies near you, answer health questions, and open your records. For example, try "Which doctors are available?" or "Pharmacies near me".',
-      doctor: 'I can show your waiting patients, check a prescription for allergy problems, and open a patient\'s records. For example, try "Check amoxicillin 500mg for allergies".',
-      pharmacist: 'I can show disease alerts in your area, tell you which medicines are running low, and help you restock. For example, try "What is running low?" or "Show health alerts".',
-    };
-    return {
-      steps: [],
-      infoNote: HELP[effectiveRole] || 'I can show which doctors are available, find pharmacies near you and answer health questions. What would you like to know?',
-    };
+    return { steps: [], infoNote: plainHelp(effectiveRole) };
   }
 
   return {
