@@ -6,6 +6,7 @@
 
 const crypto = require('crypto');
 const express = require('express');
+const Patient = require('../models/Patient');
 const { v4: uuidv4 } = require('uuid');
 const { env } = require('../config/env');
 const { attachAuth, requireAuth, recordAuditLog } = require('../middleware/auth');
@@ -204,49 +205,25 @@ function extractQuantityDelta(text) {
   return { delta: 50 };
 }
 
+// Reads medicines from what the doctor typed. Only values written in the message are used:
+// a missing dose, frequency or duration stays empty for the doctor to fill in, and nothing is
+// added when no medicine is named.
+const RX_KNOWN_DRUGS = ['paracetamol', 'cetirizine', 'amoxicillin', 'azithromycin', 'ibuprofen', 'metformin', 'pantoprazole', 'ondansetron', 'morphine', 'tramadol', 'alprazolam', 'codeine'];
 function extractRxItemsFromPrompt(text) {
   const raw = String(text || '');
   const items = [];
-  if (/paracetamol/i.test(raw)) {
-    const doseMatch = raw.match(/paracetamol\s*(\d+\s*mg)/i);
+  for (const drug of RX_KNOWN_DRUGS) {
+    const at = raw.search(new RegExp(`\\b${drug}\\b`, 'i'));
+    if (at === -1) continue;
+    const segment = raw.slice(at, at + 80);
+    const dose = segment.match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml)\b/i);
+    const freq = segment.match(/\b(od|bd|tds|tid|qid|sos|hs|stat|once daily|twice daily|three times daily)\b/i);
+    const dur = segment.match(/\b(\d+)\s*(days?|weeks?)\b/i);
     items.push({
-      medicine: 'Paracetamol',
-      dosage: doseMatch ? doseMatch[1].replace(/\s+/g, '') : '650mg',
-      frequency: /\bqid\b/i.test(raw) ? 'QID' : /\bbd\b/i.test(raw) ? 'BD' : 'TDS',
-      duration: '3 days',
-    });
-  }
-  if (/cetirizine/i.test(raw)) {
-    items.push({
-      medicine: 'Cetirizine',
-      dosage: '10mg',
-      frequency: 'OD',
-      duration: '5 days',
-    });
-  }
-  if (/amoxicillin/i.test(raw)) {
-    items.push({
-      medicine: 'Amoxicillin',
-      dosage: '500mg',
-      frequency: 'TDS',
-      duration: '5 days',
-    });
-  }
-  if (/morphine|tramadol|alprazolam|codeine/i.test(raw)) {
-    const m = raw.match(/\b(morphine|tramadol|alprazolam|codeine)\b/i);
-    items.push({
-      medicine: m[1],
-      dosage: '10mg',
-      frequency: 'OD',
-      duration: '3 days',
-    });
-  }
-  if (items.length === 0) {
-    items.push({
-      medicine: 'Paracetamol',
-      dosage: '650mg',
-      frequency: 'TDS',
-      duration: '3 days',
+      medicine: drug.charAt(0).toUpperCase() + drug.slice(1),
+      dosage: dose ? `${dose[1]}${dose[2].toLowerCase()}` : '',
+      frequency: freq ? freq[1].toUpperCase() : '',
+      duration: dur ? `${dur[1]} ${dur[2].toLowerCase()}` : '',
     });
   }
   return items;
@@ -362,7 +339,7 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
 /**
  * Deterministic role-aware planner guaranteeing fast, reliable execution offline.
  */
-function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null }) {
+function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null, profilePincode = '', sharedLocation = null }) {
   const q = String(message || '').trim();
   const qLower = q.toLowerCase();
   const uiToolMap = new Map((Array.isArray(uiTools) ? uiTools : []).map((t) => [t.name, t]));
@@ -376,13 +353,14 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
       return { forbidden: true, reason: 'Only a licensed attending physician may review and sign prescriptions.' };
     }
     const steps = [];
-    if (/\b(allergy|safety|validate|check)\b/i.test(q)) {
+    const signRx = extractRxItemsFromPrompt(q);
+    if (/\b(allergy|safety|validate|check)\b/i.test(q) && signRx.length) {
       steps.push({
         kind: 'mcp',
         name: 'validate_prescription_safety',
         args: {
           patientPhone: phone,
-          prescription: extractRxItemsFromPrompt(q),
+          prescription: signRx,
         },
       });
     }
@@ -393,6 +371,47 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
       description: 'Clinical signing boundary: AI cannot sign prescriptions. Review safety checks and click "Sign & Issue Prescription (PDF)" directly.',
     });
     return { steps };
+  }
+
+  // 1b. "Nearest pharmacies" for patients, guests and doctors (pharmacists get their stock tools below).
+  const isPharmacistContext = effectiveRole === 'pharmacist' || (effectiveRole === 'admin' && route.includes('/pharmacy'));
+  if (
+    !isPharmacistContext &&
+    /\b(phar[a-z]*|chemists?|medical stores?|medical shops?|drug ?stores?)\b/i.test(q) &&
+    /\b(near(est|by)?|close(st)?|around|find|where|local|my area)\b/i.test(q)
+  ) {
+    // Never guess a location. Order: pincode in the message, location the user just shared,
+    // the patient's saved pincode, then ask the browser for the location, else ask for a pincode.
+    const pin = (q.match(/\b(\d{6})\b/) || [])[1];
+    const medMatch = q.match(/\b(?:for|with|that (?:have|has|stock|sells?))\s+([a-z0-9][a-z0-9 ,.-]{1,80}?)(?:\s*\(using my current location\))?$/i);
+    const medicines = medMatch ? medMatch[1].replace(/\b\d{6}\b/g, '').trim() : '';
+    const extra = medicines ? { medicines } : {};
+    if (pin) {
+      return { authoritative: true, steps: [{ kind: 'mcp', name: 'find_nearby_pharmacies', args: { pincode: pin, ...extra } }] };
+    }
+    if (sharedLocation) {
+      return { authoritative: true, steps: [{ kind: 'mcp', name: 'find_nearby_pharmacies', args: { lat: sharedLocation.lat, lng: sharedLocation.lng, ...extra } }] };
+    }
+    if (profilePincode) {
+      return { authoritative: true, steps: [{ kind: 'mcp', name: 'find_nearby_pharmacies', args: { pincode: profilePincode, ...extra } }] };
+    }
+    if (uiToolMap.has('ui_get_user_location')) {
+      return {
+        authoritative: true,
+        steps: [{
+          kind: 'ui',
+          name: 'ui_get_user_location',
+          args: { resendMessage: q },
+          description: 'Ask your browser for your location to find the nearest pharmacies',
+        }],
+        infoNote: 'Your browser will ask to share your location. Allow it and I will list the closest pharmacies, or tell me your 6-digit pincode instead.',
+      };
+    }
+    return {
+      authoritative: true,
+      steps: [],
+      infoNote: 'Tell me your 6-digit pincode, for example "pharmacies near 560038", and I will list the closest ones. You can also open Patient Care → Find Pharmacy to use your location.',
+    };
   }
 
   // 2. Pharmacist workflows
@@ -508,11 +527,11 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
       const rx = extractRxItemsFromPrompt(q);
       return {
         steps: [
-          {
+          ...(rx.length ? [{
             kind: 'mcp',
             name: 'validate_prescription_safety',
             args: { patientPhone: phone, prescription: rx },
-          },
+          }] : []),
           {
             kind: 'write_confirm',
             name: 'save_unsigned_consultation_draft',
@@ -555,6 +574,9 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     // Draft Rx / validate safety
     if (/\b(draft|rx|prescription|paracetamol|cetirizine|amoxicillin|allergy|safety|validate)\b/i.test(q)) {
       const rx = extractRxItemsFromPrompt(q);
+      if (!rx.length) {
+        return { steps: [], infoNote: 'Name the medicine with its dose, how often and for how long, for example "paracetamol 500mg BD 3 days", and I will check it.' };
+      }
       const steps = [
         {
           kind: 'mcp',
@@ -734,6 +756,23 @@ function summarizeStepResult(toolName, result) {
     return `${emergencyText}${result.conditionTitle ? `**${result.conditionTitle}** (${result.pincode || '560001'})\n` : ''}${result.answer || ''}`;
   }
 
+  if (toolName === 'find_nearby_pharmacies') {
+    const list = Array.isArray(result.pharmacies) ? result.pharmacies : [];
+    if (list.length === 0) return `No registered pharmacies found near ${result.pincode || 'your location'}.`;
+    const lines = list.slice(0, 6).map((ph) => {
+      const stock = Array.isArray(ph.availability) && ph.availability.length
+        ? ` · ${ph.availability.map((a) => `${a.medicine}: ${a.status}`).join(', ')}`
+        : '';
+      const contact = [ph.address, ph.phone].filter(Boolean).join(' · ');
+      const dist = typeof ph.distanceKm === 'number' ? (ph.distanceKm < 1 ? ', under 1 km' : `, about ${ph.distanceKm} km`) : '';
+      return `- **${ph.name}** (${ph.tierLabel}${dist}, ${ph.pincode})${contact ? ` — ${contact}` : ''}${stock}`;
+    });
+    const where = result.mode === 'geolocation'
+      ? `your location${result.resolvedArea ? ` (${result.resolvedArea})` : ''}`
+      : result.pincode;
+    return `Pharmacies near ${where}:\n${lines.join('\n')}\n\nCall ahead to confirm stock. The Find Pharmacy page shows the full list.`;
+  }
+
   if (toolName === 'list_available_doctors') {
     const docs = result.doctors || [];
     if (docs.length === 0) return 'No doctors found matching your criteria.';
@@ -814,7 +853,14 @@ router.post('/stream', async (req, res) => {
     vacpCapabilities = null,
     vacpState = null,
     sessionId = '',
+    clientLocation = null,
   } = req.body || {};
+  // Coordinates the user just shared from their browser (only used for this request).
+  const lat = Number(clientLocation?.lat);
+  const lng = Number(clientLocation?.lng);
+  const sharedLocation = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
+    ? { lat, lng }
+    : null;
 
   if (!message || !String(message).trim()) {
     return res.status(400).json({ error: 'message is required' });
@@ -837,6 +883,15 @@ router.post('/stream', async (req, res) => {
     }
   });
 
+  // A signed-in patient's saved pincode lets "nearest pharmacy" work without retyping it.
+  let profilePincode = '';
+  if (req.auth?.role === 'patient' && !/\b\d{6}\b/.test(String(message || ''))) {
+    try {
+      const own = await Patient.findOne({ phone: String(req.auth.phone || req.auth.subject || '') }).lean();
+      if (/^\d{6}$/.test(String(own?.pincode || ''))) profilePincode = own.pincode;
+    } catch (_e) {}
+  }
+
   // Plan before streaming so RBAC refusals return clean 401/403 status codes
   const deterministic = buildDeterministicPlan({
     message,
@@ -846,6 +901,8 @@ router.post('/stream', async (req, res) => {
     uiTools,
     vacpCapabilities,
     vacpState,
+    profilePincode,
+    sharedLocation,
   });
 
   if (deterministic.unauthorized) {
@@ -878,7 +935,8 @@ router.post('/stream', async (req, res) => {
       if (mappedSteps.every((st) => st.kind === 'clinical_sign' || mcpServer.listTools().some((t) => t.name === st.name) || (uiTools || []).some((u) => u.name === st.name))) {
         // Keep deterministic plan when it includes write confirmation gates so safety invariants are guaranteed
         const hasWriteGate = deterministic.steps.some((s) => s.kind === 'write_confirm');
-        if (!hasWriteGate) {
+        // Some plans (like nearby pharmacies) must keep their own steps: the model plan can drop needed arguments.
+        if (!hasWriteGate && !deterministic.authoritative) {
           plan = { steps: mappedSteps, infoNote: llmPlan.note };
         }
       }
@@ -934,7 +992,8 @@ router.post('/stream', async (req, res) => {
           targetEntityId: step.targetEntityId || null,
           description: step.description || `Execute page UI action ${step.name}`,
         });
-        summaryLines.push(`Triggered page UI action "${step.name}".`);
+        // Plain wording for people; the plan's note explains what happens next.
+        if (!step.description) summaryLines.push(`Ran page action "${step.name}".`);
         continue;
       }
 

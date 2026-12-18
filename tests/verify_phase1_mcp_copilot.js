@@ -106,7 +106,7 @@ async function runTests() {
     const healthJson = await healthRes.json();
     assert.strictEqual(healthRes.status, 200);
     assert.strictEqual(healthJson.status, 'online');
-    assert.strictEqual(healthJson.toolsCount, 18, 'Expected 13 domain + 5 static VACP tools');
+    assert.strictEqual(healthJson.toolsCount, 19, 'Expected 14 domain + 5 static VACP tools');
     assert.strictEqual(healthJson.promptsCount, 3);
     console.log('✓ GET /mcp/health reports 18 tools and 3 prompts');
 
@@ -144,10 +144,11 @@ async function runTests() {
       'vacp_execute',
       'vacp_schema',
       'vacp_inspect_data',
+      'find_nearby_pharmacies',
     ]) {
       assert(toolNames.includes(expected), `Missing MCP tool ${expected}`);
     }
-    console.log('✓ tools/list exposes full 18-tool catalog (13 domain + 5 VACP)');
+    console.log('✓ tools/list exposes full 19-tool catalog (14 domain + 5 VACP)');
 
     const resList = await rpcCall(mcpBase, 'resources/list');
     assert(resList.body.result.resources.some((r) => r.uri === 'telehealth://clinical/protocols'));

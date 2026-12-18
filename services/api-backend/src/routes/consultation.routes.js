@@ -132,7 +132,7 @@ async function resolveDoctorMetadata(doctorEmail, fallbackName = '') {
   const profile = normalized ? await DoctorProfile.findOne({ email: normalized }).lean() : null;
   return {
     doctorName: profile?.name || fallbackName || 'Attending Physician',
-    doctorSpecialty: profile?.specialty || 'General Medicine & Telehealth',
+    doctorSpecialty: profile?.specialty || '',
     doctorRegNumber: profile?.regNumber || '',
     clinicName: profile?.clinicName || 'Smart Telehealth Clinic',
   };

@@ -246,8 +246,8 @@ function compilePrescriptionPDF(jsPDF, consultation, options = {}) {
     for (const med of medications) {
       doc.setFontSize(8);
       const medLines = doc.splitTextToSize(`${med.medicine} (${med.dosage})`, cols.med.w - 2);
-      const freqLines = doc.splitTextToSize(med.frequency || 'As directed', cols.freq.w - 2);
-      const durLines = doc.splitTextToSize(med.duration || 'As directed', cols.dur.w - 2);
+      const freqLines = doc.splitTextToSize(med.frequency || 'Not specified', cols.freq.w - 2);
+      const durLines = doc.splitTextToSize(med.duration || 'Not specified', cols.dur.w - 2);
       const instLines = doc.splitTextToSize(med.instructions || 'With food', cols.inst.w - 2);
 
       const maxLines = Math.max(medLines.length, freqLines.length, durLines.length, instLines.length, 1);

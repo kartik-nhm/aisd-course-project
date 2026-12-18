@@ -113,6 +113,42 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'find_nearby_pharmacies',
+    title: 'Find Nearby Pharmacies',
+    description: 'List pharmacies closest to a 6-digit pincode or to lat/lng coordinates the user shared (closest first), optionally with stock status for named medicines.',
+    category: 'patient',
+    risk: 'read',
+    allowedRoles: ['patient', 'doctor', 'admin', 'pharmacist', 'anon'],
+    requiresIdempotency: false,
+    inputSchema: s.object({
+      pincode: s.string({ min: 6, max: 6, trim: true }).optional(),
+      lat: s.number({ min: -90, max: 90 }).optional(),
+      lng: s.number({ min: -180, max: 180 }).optional(),
+      medicines: s.string({ max: 200, trim: true }).optional(),
+    }),
+    async handler(args, ctx) {
+      const hasCoords = typeof args.lat === 'number' && typeof args.lng === 'number';
+      const hasPin = /^\d{6}$/.test(String(args.pincode || ''));
+      if (!hasPin && !hasCoords) {
+        return { ok: false, status: 400, error: 'Give a 6-digit pincode or a shared location (lat and lng).' };
+      }
+      const res = await callBackend({
+        baseUrl: ctx.backendUrl,
+        method: 'GET',
+        path: '/api/pharmacy/nearby',
+        query: hasCoords
+          ? { lat: args.lat, lng: args.lng, medicines: args.medicines || undefined }
+          : { pincode: args.pincode, medicines: args.medicines || undefined },
+        token: ctx.token,
+        toolName: 'find_nearby_pharmacies',
+        delegatedBy: ctx.auth?.subject || 'anonymous',
+        requestId: ctx.requestId,
+      });
+      if (!res.ok) return { ok: false, status: res.status, error: res.error, result: res.data };
+      return { ok: true, status: res.status, result: res.data };
+    },
+  },
+  {
     name: 'list_available_doctors',
     title: 'List Available Doctors',
     description: 'List registered doctors and live STOMP availability status for teleconsultation booking.',

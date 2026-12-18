@@ -125,7 +125,7 @@ function checkScheduleXExclusions(prescriptionItems = []) {
  * Standardizes common clinical Latin abbreviations into patient-readable instructions.
  */
 function standardizeFrequency(frequencyStr) {
-  if (!frequencyStr) return 'As directed by physician';
+  if (!frequencyStr) return '';
   const clean = frequencyStr.toLowerCase().replace(/[^a-z]/g, '');
   if (FREQUENCY_MAP[clean]) return FREQUENCY_MAP[clean];
 
@@ -157,7 +157,7 @@ function normalizePrescriptionItem(item, idx = 0) {
     if (match) {
       const remainder = (match[4] || '').trim();
       const durExtract = remainder.match(/(?:^|\s)(?:x|for)?\s*(\d+\s*(?:days?|weeks?))\b/i);
-      const duration = durExtract ? durExtract[1].trim() : (remainder || 'Complete course');
+      const duration = durExtract ? durExtract[1].trim() : '';
       const cleanedInstructions = durExtract
         ? remainder.replace(durExtract[0], '').trim()
         : '';
@@ -165,18 +165,18 @@ function normalizePrescriptionItem(item, idx = 0) {
       return {
         id: idx + 1,
         medicine: match[1]?.trim() || item,
-        dosage: match[2]?.trim() || 'Standard Dose',
+        dosage: match[2]?.trim() || '',
         frequency: standardizeFrequency(match[3]),
         duration,
-        instructions: cleanedInstructions || 'Take with warm water after food',
+        instructions: cleanedInstructions || (durExtract ? '' : remainder),
       };
     }
     return {
       id: idx + 1,
       medicine: item.trim(),
-      dosage: 'As prescribed',
-      frequency: 'As directed',
-      duration: 'As directed',
+      dosage: '',
+      frequency: '',
+      duration: '',
       instructions: '',
     };
   }
@@ -185,10 +185,10 @@ function normalizePrescriptionItem(item, idx = 0) {
   const rawDose = item?.dosage || item?.dose;
   return {
     id: idx + 1,
-    medicine: String(item?.medicine || item?.drug || 'Medication').trim(),
-    dosage: String(rawDose || 'Standard Dose').trim(),
+    medicine: String(item?.medicine || item?.drug || '').trim(),
+    dosage: String(rawDose || '').trim(),
     frequency: standardizeFrequency(rawFreq),
-    duration: String(item?.duration || 'As directed').trim(),
+    duration: String(item?.duration || '').trim(),
     instructions: String(item?.instructions || '').trim(),
   };
 }

@@ -23,7 +23,8 @@ async function names(role) {
   assert(doctor.includes('get_patient_ehr') && !doctor.includes('update_pharmacy_inventory'));
   const pharmacist = await names('pharmacist');
   assert(pharmacist.includes('analyze_pharmacy_deficit') && !pharmacist.includes('get_patient_ehr'));
-  assert((await names('')).length === 18, 'no sign-in keeps the full catalog');
+  assert((await names('')).length === 19, 'no sign-in keeps the full catalog');
+  assert(patient.includes('find_nearby_pharmacies'), 'patients can search nearby pharmacies');
   console.log('  ok  tool list is filtered by role');
 
   const auth = { role: 'pharmacist', email: 'p@x.test' };
@@ -36,6 +37,24 @@ async function names(role) {
     assert.strictEqual(plan.steps?.[0]?.name, 'analyze_pharmacy_deficit', `"${q}" should check stock, got ${JSON.stringify(plan.steps?.[0]?.name)}`);
   }
   console.log('  ok  pharmacist stock questions go to the inventory tools');
+
+  const pAuth = { role: 'patient', phone: '9000000001' };
+  let np = buildDeterministicPlan({ message: 'what are my nearest pharmacies near 560038', route: '/patient/consultation', effectiveRole: 'patient', auth: pAuth });
+  assert.strictEqual(np.steps[0].name, 'find_nearby_pharmacies');
+  assert.strictEqual(np.steps[0].args.pincode, '560038');
+  np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, profilePincode: '580030' });
+  assert.strictEqual(np.steps[0].args.pincode, '580030', 'uses the saved pincode');
+  np = buildDeterministicPlan({ message: 'find a pharmacy near me', route: '/', effectiveRole: 'patient', auth: pAuth });
+  assert.strictEqual(np.steps.length, 0, 'no pincode: asks instead of guessing');
+  assert(/pincode/.test(np.infoNote));
+  const locTools = [{ name: 'ui_get_user_location', risk: 'read' }];
+  np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, uiTools: locTools });
+  assert.strictEqual(np.steps[0].name, 'ui_get_user_location', 'asks the browser for the location');
+  assert.strictEqual(np.steps[0].args.resendMessage, 'what are my nearest pharamcies');
+  np = buildDeterministicPlan({ message: 'what are my nearest pharamcies (using my current location)', route: '/', effectiveRole: 'patient', auth: pAuth, uiTools: locTools, sharedLocation: { lat: 12.97, lng: 77.64 } });
+  assert.deepStrictEqual(np.steps[0].args, { lat: 12.97, lng: 77.64 }, 'uses the shared coordinates');
+  assert.strictEqual(np.authoritative, true, 'model plan cannot replace it');
+  console.log('  ok  patients get nearby pharmacies from a pincode, never a guessed one');
 
   let calls = 0;
   const server = http.createServer((req, res) => {
