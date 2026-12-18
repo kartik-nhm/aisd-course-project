@@ -1,8 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
+import { useAuth } from '@/lib/auth-context';
 import { ArrowRight, User, Stethoscope, Building2 } from 'lucide-react';
 
 const ROLE_PATHS = [
@@ -35,7 +37,36 @@ const ROLE_PATHS = [
   },
 ];
 
+// Where each signed-in role lands. Admins keep the home page, which shows all three areas.
+const LANDING_BY_ROLE = {
+  patient: '/patient/consultation',
+  doctor: '/doctor/queue',
+  pharmacist: '/pharmacy/alerts',
+};
+
 export default function UnifiedPlatformHome() {
+  const router = useRouter();
+  const { user, loading } = useAuth() || {};
+  const landing = LANDING_BY_ROLE[String(user?.role || '').toLowerCase()] || null;
+
+  useEffect(() => {
+    if (!loading && landing) router.replace(landing);
+  }, [loading, landing, router]);
+
+  // Avoid flashing the welcome page at someone who is already signed in.
+  if (loading || landing) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+        <Header />
+        <main className="flex-1 flex items-center justify-center px-4">
+          <p role="status" className="text-xl text-slate-700">
+            {landing ? 'Taking you to your page…' : 'Loading…'}
+          </p>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Header />

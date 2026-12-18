@@ -269,6 +269,8 @@ export default function Header() {
 
   const isOverviewActive = pathname === '/';
   const normalizedRole = String(user?.role || '').toLowerCase().trim();
+  // Patients, doctors and pharmacists land on their own page, so only visitors and admins need a Home link.
+  const showHomeLink = !user || normalizedRole === 'admin';
   const isGroupRestricted = (group) =>
     Boolean(user && normalizedRole && Array.isArray(group.allowedRoles) && !group.allowedRoles.includes(normalizedRole));
 
@@ -295,6 +297,7 @@ export default function Header() {
             </Link>
 
             <nav ref={navMenuRef} className="hidden min-[1680px]:flex items-center gap-2 shrink-0" aria-label="Primary">
+              {showHomeLink && (
               <Link
                 href="/"
                 aria-current={isOverviewActive ? 'page' : undefined}
@@ -307,6 +310,7 @@ export default function Header() {
                 <Activity className="w-5 h-5 shrink-0" aria-hidden="true" />
                 <span>Home</span>
               </Link>
+              )}
 
               {NAV_GROUPS.map((group) => {
                 const GroupIcon = group.icon;
@@ -587,6 +591,7 @@ export default function Header() {
         {/* Mobile / Tablet Grouped Navigation Menu */}
         {mobileMenuOpen && (
           <div className="min-[1680px]:hidden py-4 border-t border-slate-200 space-y-4 max-h-[calc(100vh-88px)] overflow-y-auto">
+            {showHomeLink && (
             <Link
               href="/"
               onClick={() => setMobileMenuOpen(false)}
@@ -602,6 +607,7 @@ export default function Header() {
               <Activity className="w-6 h-6 shrink-0" aria-hidden="true" />
               <span>Home</span>
             </Link>
+            )}
 
             {NAV_GROUPS.map((group) => {
               const restricted = isGroupRestricted(group);
