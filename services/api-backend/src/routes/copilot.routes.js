@@ -766,9 +766,14 @@ function summarizeStepResult(toolName, result) {
   if (toolName === 'list_available_doctors') {
     const docs = result.doctors || [];
     if (docs.length === 0) return 'No doctors found matching your criteria.';
-    return `Available doctors (${docs.length}):\n${docs
-      .map((d) => `- ${d.name} (${d.specialty}) — ${d.isAvailable ? 'Online' : 'Offline'} [${d.email}]`)
-      .join('\n')}`;
+    const online = docs.filter((d) => d.isAvailable);
+    const offline = docs.filter((d) => !d.isAvailable);
+    // Names and specialties only: email addresses are not shown to the person asking.
+    const line = (d, status) => `- **${d.name}** (${d.specialty || 'General Medicine'}) — ${status}`;
+    const head = online.length === 0
+      ? `None of the ${docs.length} doctors is available right now. Please try again in a little while, or check the doctor list on the "See a Doctor" page, where the status updates by itself.`
+      : `${online.length} of ${docs.length} doctors ${online.length === 1 ? 'is' : 'are'} available right now:`;
+    return [head, ...online.map((d) => line(d, 'available now')), ...offline.map((d) => line(d, 'not available right now'))].join('\n');
   }
 
   if (toolName === 'get_patient_ehr') {
@@ -927,7 +932,7 @@ router.post('/stream', async (req, res) => {
         const hasWriteGate = deterministic.steps.some((s) => s.kind === 'write_confirm');
         // Some plans (like nearby pharmacies) must keep their own steps: the model plan can drop needed arguments.
         if (!hasWriteGate && !deterministic.authoritative) {
-          plan = { steps: mappedSteps, infoNote: llmPlan.note };
+          plan = { steps: mappedSteps };
         }
       }
     }
@@ -1217,3 +1222,4 @@ router.post('/confirm', requireAuth(), async (req, res) => {
 
 module.exports = router;
 module.exports.buildDeterministicPlan = buildDeterministicPlan;
+module.exports.summarizeStepResult = summarizeStepResult;

@@ -4,7 +4,7 @@
  */
 const assert = require('assert');
 const { handleJsonRpcMessage } = require('../services/mcp-server/src/mcpDispatcher');
-const { buildDeterministicPlan } = require('../services/api-backend/src/routes/copilot.routes');
+const { buildDeterministicPlan, summarizeStepResult } = require('../services/api-backend/src/routes/copilot.routes');
 const { fetchWithRetry } = require('../modules/clinical-ai-scribe/speechToText');
 const http = require('http');
 
@@ -55,6 +55,18 @@ async function names(role) {
   assert.deepStrictEqual(np.steps[0].args, { lat: 12.97, lng: 77.64 }, 'uses the shared coordinates');
   assert.strictEqual(np.authoritative, true, 'model plan cannot replace it');
   console.log('  ok  patients get nearby pharmacies from a pincode, never a guessed one');
+
+  const docs = [
+    { name: 'Dr. A', specialty: 'Cardiology', email: 'a@secret.test', isAvailable: false },
+    { name: 'Dr. B', specialty: 'General Medicine', email: 'b@secret.test', isAvailable: false },
+  ];
+  let said = summarizeStepResult('list_available_doctors', { doctors: docs });
+  assert(/None of the 2 doctors is available right now/.test(said), 'says plainly that nobody is available');
+  assert(!/@/.test(said) && !/Available doctors/.test(said), 'no email addresses and no misleading "Available doctors" heading');
+  said = summarizeStepResult('list_available_doctors', { doctors: [{ ...docs[0], isAvailable: true }, docs[1]] });
+  assert(/1 of 2 doctors is available right now/.test(said));
+  assert(said.indexOf('Dr. A') < said.indexOf('Dr. B'), 'available doctors are listed first');
+  console.log('  ok  the doctor list says who is available, hides emails and puts available doctors first');
 
   let calls = 0;
   const server = http.createServer((req, res) => {

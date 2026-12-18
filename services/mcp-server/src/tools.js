@@ -151,7 +151,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'list_available_doctors',
     title: 'List Available Doctors',
-    description: 'List registered doctors and live STOMP availability status for teleconsultation booking.',
+    description: 'List registered doctors and whether each is available for a video consultation right now.',
     category: 'patient',
     risk: 'read',
     allowedRoles: ['patient', 'doctor', 'admin', 'pharmacist', 'anon'],
