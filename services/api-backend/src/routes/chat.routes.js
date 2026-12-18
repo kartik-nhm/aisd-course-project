@@ -25,6 +25,7 @@ const {
 } = require('../../../../modules/multilingual-chatbot');
 const { detectRedFlags, toChatFields } = require('../../../../modules/multilingual-chatbot/redFlags');
 const { env } = require('../config/env');
+const { tokenlabChat } = require('../../../../modules/llm/tokenlabClient');
 const { attachAuth, requireAuth } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimit');
 const { searchKnowledge } = require('../../../../modules/medical-knowledge');
@@ -190,75 +191,36 @@ CRITICAL CLINICAL RULES:
  * Neural NLU & Triage Parser: Front of Pipeline using Qwen3.8-27B (AMD TokenLab)
  */
 async function parseClinicalQueryWithQwen(query, activeLang, history = []) {
-  const apiBase = env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1';
-  const apiKey = env.TOKENLAB_API_KEY;
-  const model = env.TOKENLAB_MODEL || 'Qwen3.8-27B';
-
-  if (!apiKey) return null;
-  const endpoint = `${apiBase.replace(/\/$/, '')}/chat/completions`;
+  if (!env.TOKENLAB_API_KEY) return null;
   const messages = [
     { role: 'system', content: TRIAGE_SYSTEM_PROMPT },
     ...history,
     { role: 'user', content: query },
   ];
-
-  const executeCall = async (attempt = 1) => {
-    const startTime = Date.now();
-    console.log(`[TokenLab Qwen] Invoking ${model} NLU (attempt ${attempt}) for "${query}" (${activeLang})...`);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25000);
-
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          messages,
-          max_tokens: 350,
-          temperature: 0.1,
-          reasoning_effort: 'none',
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      const elapsed = Date.now() - startTime;
-      if (!res.ok) {
-        const errorText = await res.text();
-        console.warn(`[TokenLab Qwen] HTTP ${res.status} (attempt ${attempt}) after ${elapsed}ms: ${errorText}`);
-        if (attempt === 1 && (res.status === 503 || res.status === 500 || res.status === 429)) {
-          await new Promise((r) => setTimeout(r, 1000));
-          return executeCall(2);
-        }
-        return null;
-      }
-
-      const json = await res.json();
-      const content = (json?.choices?.[0]?.message?.content || '').trim();
-      if (!content) {
-        console.warn(`[TokenLab Qwen] Empty content received (attempt ${attempt}) after ${elapsed}ms`);
-        return null;
-      }
-
-      console.log(`[TokenLab Qwen] Successfully parsed structured triage JSON in ${elapsed}ms from ${model}`);
-      const cleaned = content.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
-      return JSON.parse(cleaned);
-    } catch (err) {
-      clearTimeout(timeout);
-      console.warn(`[TokenLab Qwen] Error (attempt ${attempt}) after ${Date.now() - startTime}ms:`, err.message);
-      if (attempt === 1 && err.name !== 'AbortError') {
-        await new Promise((r) => setTimeout(r, 1000));
-        return executeCall(2);
-      }
-      return null;
-    }
-  };
-
-  return executeCall(1);
+  const started = Date.now();
+  // Tries the main model, then the fallback models when one is busy or fails.
+  const result = await tokenlabChat({
+    messages,
+    apiKey: env.TOKENLAB_API_KEY,
+    apiBase: env.TOKENLAB_API_BASE,
+    model: env.TOKENLAB_MODEL,
+    maxTokens: 350,
+    timeoutMs: 20000,
+    totalBudgetMs: 40000,
+    label: 'Chat NLU',
+  });
+  if (!result) return null;
+  try {
+    const cleaned = result.content.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+    console.log(`[Chat NLU] parsed triage JSON in ${Date.now() - started}ms from ${result.model}`);
+    // Which model actually answered, for the response telemetry.
+    Object.defineProperty(parsed, '__model', { value: result.model, enumerable: false });
+    return parsed;
+  } catch (err) {
+    console.warn(`[Chat NLU] ${result.model} returned text that is not valid JSON; using the local fallback.`);
+    return null;
+  }
 }
 
 /**
@@ -539,9 +501,8 @@ router.post('/message', chatMessageLimiter, async (req, res) => {
       otcMedicines,
       followUps: clinicalResult.followUps || [],
       rag_telemetry: clinicalResult.ragTelemetry || {
-        isRagRetrieved: true,
-        similarityScore: 94,
-        contextSource: 'Medical Knowledge Vector Index',
+        isRagRetrieved: false,
+        contextSource: 'Local medical knowledge',
       },
       disclaimer: STATUTORY_DISCLAIMER,
       detected_language: activeLang,

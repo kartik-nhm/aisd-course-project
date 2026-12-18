@@ -6,7 +6,8 @@
  * Categorizes cases into: Low, Medium, High, Critical
  */
 
-const { fetchWithTimeout, fetchWithRetry } = require('./speechToText');
+const { fetchWithTimeout } = require('./speechToText');
+const { tokenlabChat } = require('../llm/tokenlabClient');
 const { parseVitals } = require('./entityExtractor');
 
 const UNASSESSED_RATIONALE = 'Not assessed automatically. The doctor must set the urgency.';
@@ -116,35 +117,25 @@ function heuristicTriage(data) {
 
 async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
   if (!tokenlabApiKey) return null;
-  const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
-
+  const result = await tokenlabChat({
+    messages: [
+      { role: 'system', content: TRIAGE_PROMPT },
+      { role: 'user', content: `CONSULTATION DATA:\n${text}` },
+    ],
+    apiKey: tokenlabApiKey,
+    apiBase: tokenlabApiBase,
+    model,
+    maxTokens: 200,
+    timeoutMs: 30000,
+    totalBudgetMs: 50000,
+    label: 'Triage',
+  });
+  if (!result) return null;
   try {
-    const res = await fetchWithRetry(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${tokenlabApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: TRIAGE_PROMPT },
-          { role: 'user', content: `CONSULTATION DATA:\n${text}` },
-        ],
-        max_tokens: 200,
-        temperature: 0.1,
-        reasoning_effort: 'none',
-      }),
-    }, 30000);
-
-    if (!res.ok) return null;
-    const data = await res.json();
-    const raw = data?.choices?.[0]?.message?.content || '';
-    const parsed = parseTriageJson(raw);
+    const parsed = parseTriageJson(result.content);
     const validSeverity = Object.values(SEVERITY_LEVELS).includes(parsed.severity)
       ? parsed.severity
       : SEVERITY_LEVELS.UNASSESSED;
-
     return {
       severity: validSeverity,
       rationale: parsed.rationale || UNASSESSED_RATIONALE,
@@ -153,7 +144,7 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
       needsReview: true,
     };
   } catch (e) {
-    console.warn('[Triage] TokenLab classification failed, falling back:', e.message);
+    console.warn('[Triage] model reply could not be read, falling back:', e.message);
     return null;
   }
 }

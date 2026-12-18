@@ -7,6 +7,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const Patient = require('../models/Patient');
+const { tokenlabChat } = require('../../../../modules/llm/tokenlabClient');
 const { v4: uuidv4 } = require('uuid');
 const { env } = require('../config/env');
 const { attachAuth, requireAuth, recordAuditLog } = require('../middleware/auth');
@@ -273,36 +274,23 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
   try {
     let rawText = '';
     if (hasTokenLab) {
-      const callPlanner = () => fetch(`${env.TOKENLAB_API_BASE.replace(/\/+$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.TOKENLAB_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: env.TOKENLAB_MODEL,
-          temperature: 0.1,
-          max_tokens: 500,
-          reasoning_effort: 'none',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: redactedMsg },
-          ],
-        }),
+      // Tries the main model, then the fallback models; gives up within the planner's time limit.
+      const planned = await tokenlabChat({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: redactedMsg },
+        ],
+        apiKey: env.TOKENLAB_API_KEY,
+        apiBase: env.TOKENLAB_API_BASE,
+        model: env.TOKENLAB_MODEL,
+        maxTokens: 500,
+        timeoutMs: 9000,
+        totalBudgetMs: 14000,
         signal: timeoutController.signal,
+        label: 'Copilot planner',
       });
-      let res = await callPlanner();
-      if ([429, 502, 503, 504].includes(res.status)) {
-        await new Promise((r) => setTimeout(r, 1000));
-        res = await callPlanner();
-      }
-      if (res.ok) {
-        const json = await res.json();
-        rawText = json?.choices?.[0]?.message?.content || '';
-        if (!rawText) console.warn(`[Copilot] planner got empty content (finish_reason=${json?.choices?.[0]?.finish_reason}); using deterministic plan`);
-      } else {
-        console.warn(`[Copilot] planner HTTP ${res.status}; using deterministic plan`);
-      }
+      rawText = planned?.content || '';
+      if (!rawText) console.warn('[Copilot] no model returned a plan; using deterministic plan');
     }
 
     if (!rawText && hasGemini) {

@@ -7,7 +7,8 @@
  * rule-based heuristic clinical fallback for zero-API-key offline execution.
  */
 
-const { fetchWithTimeout, fetchWithRetry } = require('./speechToText');
+const { fetchWithTimeout } = require('./speechToText');
+const { tokenlabChat } = require('../llm/tokenlabClient');
 
 const CLINICAL_PROMPT = `
 You are an expert clinical AI medical scribe. Analyze the following doctor-patient consultation transcript with precision.
@@ -400,45 +401,27 @@ function tagSource(data, source) {
  */
 async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase = 'https://api.tokenlab.amd.com/v1', model = 'Qwen3.8-27B') {
   if (!tokenlabApiKey) return null;
-  const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
-
+  // Main model first, then fallback models; the scribe is not latency-sensitive.
+  const result = await tokenlabChat({
+    messages: [
+      { role: 'system', content: CLINICAL_PROMPT },
+      { role: 'user', content: `TRANSCRIPT:\n${transcript}` },
+    ],
+    apiKey: tokenlabApiKey,
+    apiBase: tokenlabApiBase,
+    model,
+    maxTokens: 700,
+    timeoutMs: 60000,
+    totalBudgetMs: 100000,
+    label: 'ClinicalScribe',
+  });
+  if (!result) return null;
   try {
-    const res = await fetchWithRetry(endpoint, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${tokenlabApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: model,
-        messages: [
-          { role: 'system', content: CLINICAL_PROMPT },
-          { role: 'user', content: `TRANSCRIPT:\n${transcript}` },
-        ],
-        max_tokens: 700,
-        temperature: 0.1,
-        reasoning_effort: 'none',
-      }),
-    }, 60000); // the scribe is not latency-sensitive; the model streams ~17 tok/s
-
-    if (!res.ok) {
-      console.warn(`[ClinicalScribe] TokenLab HTTP ${res.status}. Falling back.`);
-      return null;
-    }
-
-    const json = await res.json();
-    const content = (json?.choices?.[0]?.message?.content || '').trim();
-    if (!content) {
-      console.warn(`[ClinicalScribe] TokenLab returned empty content (finish_reason=${json?.choices?.[0]?.finish_reason}). Falling back.`);
-      return null;
-    }
-
-    const cleanedJson = extractJson(content);
-    const parsed = JSON.parse(cleanedJson);
-    console.log(`[ClinicalScribe] Successfully extracted clinical entities via TokenLab ${model}`);
+    const parsed = JSON.parse(extractJson(result.content));
+    console.log(`[ClinicalScribe] extracted clinical entities via ${result.model}`);
     return tagSource(normalizeClinicalData(parsed), 'llm');
   } catch (err) {
-    console.warn('[ClinicalScribe] TokenLab extraction error:', err.message);
+    console.warn(`[ClinicalScribe] ${result.model} reply was not valid JSON; falling back to rules.`);
     return null;
   }
 }

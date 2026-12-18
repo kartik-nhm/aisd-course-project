@@ -304,11 +304,9 @@ async function runHttpChecks(server) {
   record('surveillance', '/log-query: body userId ignored, JWT subject used', 'ok');
 
   // 9. Rate limit on /api/chat/message (30 per minute per IP) returns 429 with a plain message.
-  let limited = null;
-  for (let i = 0; i < 40 && !limited; i += 1) {
-    const r = await post('/api/chat/message', { message: 'hello' });
-    if (r.status === 429) limited = r;
-  }
+  // Sent together: with a live model each reply can take 10s+, so a one-by-one loop would outlast the minute.
+  const burst = await Promise.all(Array.from({ length: 40 }, () => post('/api/chat/message', { message: 'hello' })));
+  const limited = burst.find((r) => r.status === 429) || null;
   assert(limited, 'chat endpoint must rate limit');
   assert.strictEqual(typeof limited.data.error, 'string');
   record('rate-limit', '/api/chat/message burst', '429');

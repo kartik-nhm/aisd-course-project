@@ -16,7 +16,7 @@
 const FollowUp = require('../models/FollowUp');
 const { env } = require('../config/env');
 const { detectRedFlags } = require('../../../../modules/multilingual-chatbot/redFlags');
-const { fetchWithRetry } = require('../../../../modules/clinical-ai-scribe/speechToText');
+const { tokenlabChat } = require('../../../../modules/llm/tokenlabClient');
 
 const HOUR = 3600 * 1000;
 const MISSED_AFTER_HOURS = 48;
@@ -124,31 +124,25 @@ function extractJson(text) {
 
 async function llmAssessment(text, followUp) {
   if (!env.TOKENLAB_API_KEY) return null;
-  try {
-    const res = await fetchWithRetry(
-      `${String(env.TOKENLAB_API_BASE || 'https://api.tokenlab.amd.com/v1').replace(/\/+$/, '')}/chat/completions`,
+  const result = await tokenlabChat({
+    messages: [
+      { role: 'system', content: ASSESS_PROMPT },
       {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.TOKENLAB_API_KEY}` },
-        body: JSON.stringify({
-          model: env.TOKENLAB_MODEL || 'Qwen3.8-27B',
-          temperature: 0.1,
-          max_tokens: 300,
-          reasoning_effort: 'none',
-          messages: [
-            { role: 'system', content: ASSESS_PROMPT },
-            {
-              role: 'user',
-              content: `Condition: ${followUp.diagnosis.join(', ') || 'not stated'}\nMedicines: ${followUp.medicines.join(', ') || 'none'}\nPatient reply: ${text}`,
-            },
-          ],
-        }),
+        role: 'user',
+        content: `Condition: ${followUp.diagnosis.join(', ') || 'not stated'}\nMedicines: ${followUp.medicines.join(', ') || 'none'}\nPatient reply: ${text}`,
       },
-      30000
-    );
-    if (!res.ok) return null;
-    const json = await res.json();
-    const parsed = extractJson(json?.choices?.[0]?.message?.content);
+    ],
+    apiKey: env.TOKENLAB_API_KEY,
+    apiBase: env.TOKENLAB_API_BASE,
+    model: env.TOKENLAB_MODEL,
+    maxTokens: 300,
+    timeoutMs: 30000,
+    totalBudgetMs: 50000,
+    label: 'FollowUp',
+  });
+  if (!result) return null;
+  try {
+    const parsed = extractJson(result.content);
     const pick = (v, allowed, fallback) => (allowed.includes(v) ? v : fallback);
     return {
       trend: pick(parsed.trend, ['better', 'same', 'worse', 'unclear'], 'unclear'),
@@ -158,7 +152,7 @@ async function llmAssessment(text, followUp) {
       source: 'llm',
     };
   } catch (err) {
-    console.warn('[FollowUp] model assessment failed, using keyword rules:', err.message);
+    console.warn('[FollowUp] model reply could not be read, using keyword rules:', err.message);
     return null;
   }
 }

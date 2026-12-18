@@ -720,7 +720,6 @@ async function generateRAGResponse(query, langKey = 'en', langMeta = { language:
       ],
       ragTelemetry: {
         isRagRetrieved: false,
-        similarityScore: 100,
         contextSource: 'Conversational Greeting Router',
         matchedCategory: 'Patient Intake & Greeting',
       },
@@ -934,9 +933,8 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
       surveillanceEligible: false,
       ragTelemetry: {
         isRagRetrieved: false,
-        similarityScore: 100,
-        contextSource: 'AMD TokenLab (Qwen3.8-27B) Intake Router',
-        model: 'Qwen3.8-27B',
+        contextSource: 'AMD TokenLab intake router',
+        model: llmResult?.__model || null,
         provider: 'AMD TokenLab',
       },
     };
@@ -963,7 +961,7 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
         isRagRetrieved: false,
         similarityScore: 90,
         contextSource: 'Clinical Triage Clarification',
-        model: 'Qwen3.8-27B',
+        model: llmResult?.__model || null,
         provider: 'AMD TokenLab',
       },
     };
@@ -1071,10 +1069,9 @@ function buildSafeClinicalPayload(llmResult, langKey = 'en') {
     surveillanceEligible: isCommunicableCondition,
     ragTelemetry: {
       isRagRetrieved: true,
-      similarityScore: 98,
-      contextSource: 'AMD TokenLab (Qwen3.8-27B) + Ground Truth Safety Gate',
+      contextSource: 'AMD TokenLab + safety rules',
       matchedCategory: protocol.category,
-      model: 'Qwen3.8-27B',
+      model: llmResult?.__model || null,
       provider: 'AMD TokenLab',
       clinicalExtraction: llmResult.clinical_extraction || {},
     },
