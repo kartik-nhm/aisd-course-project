@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import Header from '@/components/Header';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
@@ -33,19 +33,19 @@ function getStockBadge(item) {
   const min = Number(item.minimumRequired ?? 20);
   if (qty <= 0) {
     return {
-      label: 'Out of Stock',
-      className: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+      label: 'Out of stock',
+      className: 'bg-red-50 text-red-900 border-red-300',
     };
   }
   if (qty < min) {
     return {
-      label: 'Low Stock',
-      className: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+      label: 'Low stock',
+      className: 'bg-amber-50 text-amber-900 border-amber-300',
     };
   }
   return {
-    label: 'In Stock',
-    className: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    label: 'In stock',
+    className: 'bg-emerald-50 text-emerald-900 border-emerald-300',
   };
 }
 
@@ -89,7 +89,12 @@ export default function PharmacyInventoryPage() {
     pharmacies[0] ||
     null;
 
-  const inventory = Array.isArray(selectedPharmacy?.inventory) ? selectedPharmacy.inventory : [];
+  const inventory = useMemo(
+    () => (Array.isArray(selectedPharmacy?.inventory) ? selectedPharmacy.inventory : []),
+    [selectedPharmacy?.inventory]
+  );
+  const inventoryRef = useRef(inventory);
+  inventoryRef.current = inventory;
   const allDeficits = Array.isArray(deficitData?.analysis?.deficits)
     ? deficitData.analysis.deficits
     : [];
@@ -194,8 +199,9 @@ export default function PharmacyInventoryPage() {
         batchNumber = '',
         expiryDate = '',
       } = {}) => {
+        const currentInventory = inventoryRef.current;
         const cleanName = String(medicineName || '').trim();
-        const existing = inventory.find(
+        const existing = currentInventory.find(
           (item) => item.medicineName?.toLowerCase() === cleanName.toLowerCase()
         );
         if (existing) {
@@ -221,7 +227,7 @@ export default function PharmacyInventoryPage() {
         return { opened: true, mode: existing ? 'edit' : 'add', medicineName: cleanName };
       },
     });
-  }, [registerTool, inventory]);
+  }, [registerTool]);
 
   const handleDemoPharmacistLogin = async () => {
     setActionError('');
@@ -647,21 +653,21 @@ export default function PharmacyInventoryPage() {
   });
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Header />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-5 sm:px-8 py-10">
         {/* Pharmacist Demo Auth Banner */}
         {!isPharmacist && (
-          <div className="mb-6 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="mb-6 p-5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <ShieldAlert className="w-7 h-7 text-amber-900 shrink-0 mt-0.5" />
               <div>
-                <h2 className="text-sm font-bold text-amber-200">
-                  Pharmacist Authentication Required for Stock Mutations
+                <h2 className="text-xl font-semibold text-amber-900">
+                  Please sign in as a pharmacist to change stock
                 </h2>
-                <p className="text-xs text-amber-300/80 mt-0.5">
-                  Sign in as a pharmacist to add, update, delete, or restock surge deficit items.
+                <p className="text-lg text-amber-900 mt-1">
+                  You need to sign in to add, change, remove or restock medicines.
                 </p>
               </div>
             </div>
@@ -669,45 +675,56 @@ export default function PharmacyInventoryPage() {
               type="button"
               onClick={handleDemoPharmacistLogin}
               disabled={authBannerLoading}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shrink-0 transition disabled:opacity-50"
+              className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white shrink-0 transition disabled:opacity-50"
             >
-              {authBannerLoading ? 'Signing in...' : 'Sign in as Demo Pharmacist (Apollo)'}
+              {authBannerLoading ? 'Signing in...' : 'Sign in as demo pharmacist (Apollo)'}
             </button>
           </div>
         )}
 
         {/* Header & Store Selector */}
-        <div className="mb-8 flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-800 pb-6">
+        <div className="mb-8 flex flex-col gap-6 border-b border-slate-200 pb-8">
           <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight flex items-center gap-2.5">
-              <Package className="w-6 h-6 text-amber-400" />
-              Pharmacy Shelf Inventory & Surge Deficit Control
+            <h1 className="text-3xl sm:text-4xl font-semibold text-slate-900 flex items-center gap-3">
+              <Package className="w-8 h-8 text-blue-700" />
+              Your medicine stock
             </h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-              Manage regional pharmacy medicine stock levels, track batch expiry dates, and restock active disease surge deficits in one click.
+            <p className="text-lg text-slate-700 mt-3 max-w-3xl leading-relaxed">
+              See how many of each medicine is on your shelf, add new medicines, and restock the ones that are
+              running low.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2">
-              <Building2 className="w-4 h-4 text-blue-400 shrink-0" />
-              <select
-                value={selectedPharmacy?.email || ''}
-                onChange={(e) => setSelectedEmail(e.target.value)}
-                data-agent-id="inventory.select.pharmacy"
-                data-agent-action="select-pharmacy"
-                data-agent-risk="read"
-                data-agent-label="Select Pharmacy Store"
-                className="bg-transparent text-xs font-semibold text-white focus:outline-none"
-                aria-label="Select Pharmacy Store"
-              >
-                {pharmacies.length === 0 && <option value="">Loading stores...</option>}
-                {pharmacies.map((p) => (
-                  <option key={p.email} value={p.email} className="bg-slate-900 text-white">
-                    {p.name} ({p.pincode})
-                  </option>
-                ))}
-              </select>
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label htmlFor="inventory-store-select" className="block text-base font-medium text-slate-900 mb-1">
+                Your pharmacy
+              </label>
+              <div className="flex items-center gap-2 bg-white border-2 border-slate-300 rounded-xl px-4 min-h-12">
+                <Building2 className="w-5 h-5 text-blue-700 shrink-0" />
+                <select
+                  id="inventory-store-select"
+                  value={selectedPharmacy?.email || ''}
+                  onChange={(e) => setSelectedEmail(e.target.value)}
+                  data-agent-id="inventory.select.pharmacy"
+                  data-agent-action="select-pharmacy"
+                  data-agent-risk="read"
+                  data-agent-label="Select Pharmacy Store"
+                  className="bg-transparent text-lg font-semibold text-slate-900 focus:outline-none min-h-12"
+                  aria-label="Select Pharmacy Store"
+                >
+                  {pharmacies.length === 0 && (
+                    <option value="">
+                      {loading ? 'Loading stores...' : 'Pharmacist sign-in required'}
+                    </option>
+                  )}
+                  {pharmacies.map((p) => (
+                    <option key={p.email} value={p.email} className="bg-white text-slate-900">
+                      {p.name} ({p.pincode})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <button
@@ -720,10 +737,11 @@ export default function PharmacyInventoryPage() {
               data-agent-action="refresh-inventory"
               data-agent-risk="read"
               data-agent-label="Refresh Inventory"
-              className="p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition"
+              className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-slate-900 inline-flex items-center gap-2 transition"
               title="Refresh Inventory"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
             </button>
 
             <button
@@ -734,198 +752,116 @@ export default function PharmacyInventoryPage() {
               data-agent-action="open-add-medicine"
               data-agent-risk="write"
               data-agent-label="Add Stock Item"
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg shadow-blue-600/20 transition disabled:opacity-50"
+              className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white inline-flex items-center gap-2 transition disabled:opacity-50"
             >
-              <Plus className="w-4 h-4" />
-              Add Stock Item
+              <Plus className="w-5 h-5" />
+              Add a medicine
             </button>
 
             <Link
               href="/pharmacy/alerts"
-              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-slate-900 inline-flex items-center gap-2 transition"
             >
-              Surge Radar
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              See disease alerts
+              <ArrowUpRight className="w-5 h-5" />
             </Link>
           </div>
         </div>
 
         {/* Feedback Banners */}
         {actionError && (
-          <div className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <div role="alert" className="mb-5 p-4 rounded-2xl bg-red-50 border border-red-300 text-red-900 text-lg flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <AlertTriangle className="w-6 h-6 text-red-900 shrink-0" />
               <span>{actionError}</span>
             </div>
-            <button type="button" onClick={() => setActionError('')} className="text-rose-300 hover:text-white">
-              <X className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setActionError('')}
+              className="min-h-12 min-w-12 inline-flex items-center justify-center rounded-xl text-red-900 hover:bg-red-100"
+              aria-label="Dismiss"
+            >
+              <X className="w-6 h-6" />
             </button>
           </div>
         )}
 
         {actionNotice && (
-          <div className="mb-5 p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <div role="status" className="mb-5 p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-lg flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <CheckCircle2 className="w-6 h-6 text-emerald-900 shrink-0" />
               <span>{actionNotice}</span>
             </div>
-            <button type="button" onClick={() => setActionNotice('')} className="text-emerald-300 hover:text-white">
-              <X className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setActionNotice('')}
+              className="min-h-12 min-w-12 inline-flex items-center justify-center rounded-xl text-emerald-900 hover:bg-emerald-100"
+              aria-label="Dismiss"
+            >
+              <X className="w-6 h-6" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left 2 Columns: Shelf Inventory Table */}
-          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-bold text-white">
-                  Current Shelf Inventory ({inventory.length} items)
-                </h2>
-                {selectedPharmacy && (
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {selectedPharmacy.name} · License {selectedPharmacy.licenseNumber} · Pincode{' '}
-                    {selectedPharmacy.pincode}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {loading ? (
-              <div className="p-10 text-center text-xs text-slate-400">Loading store inventory...</div>
-            ) : inventory.length === 0 ? (
-              <div className="p-10 text-center">
-                <Package className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-                <p className="text-sm font-semibold text-slate-300">No medicines logged in shelf inventory</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Click &quot;Add Stock Item&quot; or restock from the Surge Deficit Check panel.
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-950/70 border-b border-slate-800 text-slate-400 font-mono">
-                    <tr>
-                      <th className="p-3.5">Medicine</th>
-                      <th className="p-3.5">Quantity</th>
-                      <th className="p-3.5">Min Req</th>
-                      <th className="p-3.5">Batch #</th>
-                      <th className="p-3.5">Expiry</th>
-                      <th className="p-3.5">Status</th>
-                      <th className="p-3.5 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {inventory.map((item, itemIdx) => {
-                      const badge = getStockBadge(item);
-                      const itemEntityId = `${itemIdx}-${toAgentSlug(item.medicineName)}`;
-                      return (
-                        <tr key={item.medicineName} className="hover:bg-slate-800/30">
-                          <td className="p-3.5 font-semibold text-white">{item.medicineName}</td>
-                          <td className="p-3.5 font-mono text-slate-200">{item.quantity ?? 0}</td>
-                          <td className="p-3.5 font-mono text-slate-400">{item.minimumRequired ?? 20}</td>
-                          <td className="p-3.5 font-mono text-slate-400">{item.batchNumber || '—'}</td>
-                          <td className="p-3.5 font-mono text-slate-400">{formatExpiry(item.expiryDate)}</td>
-                          <td className="p-3.5">
-                            <span
-                              className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold border ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
-                          </td>
-                          <td className="p-3.5 text-right">
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(item)}
-                                data-agent-id="inventory.btn.edit"
-                                data-agent-entity-id={itemEntityId}
-                                data-agent-action="edit-stock"
-                                data-agent-risk="write"
-                                data-agent-label={`Edit ${item.medicineName}`}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
-                                title="Edit Stock"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteItem(item.medicineName)}
-                                data-agent-id="inventory.btn.delete"
-                                data-agent-entity-id={itemEntityId}
-                                data-agent-action="delete-stock"
-                                data-agent-risk="write"
-                                data-agent-label={`Remove ${item.medicineName}`}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-400 transition"
-                                title="Remove Stock"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Right Column: Live Surge Deficit Check */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                <Flame className="w-4 h-4 text-rose-400" />
-                Live Surge Deficit Check
+        <div className="flex flex-col gap-8">
+          {/* Running low: the main thing to act on */}
+          <section aria-label="Medicines running low" className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-2xl font-semibold text-slate-900 flex items-center gap-2">
+                <Flame className="w-6 h-6 text-red-700" />
+                Running low
               </h2>
               {deficitData && (
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
-                  PIN {deficitData.pincode}
+                <span className="text-base font-semibold px-3 py-1 rounded-lg bg-slate-100 border border-slate-300 text-slate-900">
+                  Area {deficitData.pincode}
                 </span>
               )}
             </div>
 
             {deficitLoading ? (
-              <div className="text-xs text-slate-400 py-6 text-center">Evaluating regional surge demand...</div>
+              <div className="text-lg text-slate-700 py-6 text-center">Checking which medicines you need...</div>
             ) : !deficitData ? (
-              <div className="text-xs text-slate-500 py-6 text-center">
-                Select a pharmacy store to analyze regional surge stock deficits.
+              <div className="text-lg text-slate-700 py-6 text-center">
+                Choose your pharmacy above to see which medicines are running low.
               </div>
             ) : (
               <>
-                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Active Regional Surges:</span>
-                  <span className="font-mono font-bold text-amber-400">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-lg">
+                  <span className="text-slate-700">Disease alerts in your area:</span>
+                  <span className="text-3xl font-semibold text-slate-900 tabular-nums">
                     {deficitData.activeSurgesCount ?? 0}
                   </span>
                 </div>
 
                 {allDeficits.length > 0 ? (
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-400">
-                        Action Required ({filteredDeficits.length}/{allDeficits.length})
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-lg font-semibold text-red-900">
+                        Please restock these ({filteredDeficits.length} of {allDeficits.length})
                       </div>
-                      <div className="flex items-center gap-1">
-                        {['ALL', 'CRITICAL', 'MODERATE'].map((lvl) => (
+                      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Show medicines by how low they are">
+                        {[
+                          ['ALL', 'Show all'],
+                          ['CRITICAL', 'Very low'],
+                          ['MODERATE', 'Low'],
+                        ].map(([lvl, lvlLabel]) => (
                           <button
                             key={lvl}
                             type="button"
                             onClick={() => setDeficitFilter(lvl)}
+                            aria-pressed={deficitFilter === lvl}
                             data-agent-id="inventory.btn.filter-deficit"
                             data-agent-entity-id={lvl.toLowerCase()}
                             data-agent-action="filter-deficits"
                             data-agent-risk="read"
                             data-agent-label={`Filter deficits ${lvl}`}
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono border transition ${
+                            className={`min-h-12 px-5 text-lg font-semibold rounded-xl border-2 transition ${
                               deficitFilter === lvl
-                                ? 'bg-blue-600 border-blue-500 text-white'
-                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                ? 'bg-blue-700 border-blue-700 text-white'
+                                : 'bg-white border-slate-300 text-slate-900 hover:bg-slate-100'
                             }`}
                           >
-                            {lvl}
+                            {lvlLabel}
                           </button>
                         ))}
                       </div>
@@ -933,25 +869,26 @@ export default function PharmacyInventoryPage() {
                     {filteredDeficits.map((def, defIdx) => (
                       <div
                         key={def.medicineName}
-                        className="p-3.5 rounded-xl bg-slate-950 border border-rose-500/30 space-y-2"
+                        className="p-5 rounded-2xl bg-white border-2 border-red-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-bold text-white">{def.medicineName}</div>
-                            <div className="text-[11px] text-slate-400 mt-0.5">
-                              Current: <span className="font-mono text-rose-300">{def.currentStock}</span> ·
-                              Suggested: <span className="font-mono text-emerald-400">+{def.suggestedRestockQuantity}</span>
-                            </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <div className="text-xl font-semibold text-slate-900">{def.medicineName}</div>
+                            <span
+                              className={`text-base font-semibold px-3 py-1 rounded-lg border ${
+                                def.urgency === 'CRITICAL'
+                                  ? 'bg-red-50 text-red-900 border-red-300'
+                                  : 'bg-amber-50 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              {def.urgency === 'CRITICAL' ? 'Very low' : 'Running low'}
+                            </span>
                           </div>
-                          <span
-                            className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
-                              def.urgency === 'CRITICAL'
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : 'bg-amber-500/20 text-amber-300'
-                            }`}
-                          >
-                            {def.urgency}
-                          </span>
+                          <div className="text-lg text-slate-700 mt-2">
+                            You have <span className="text-2xl font-semibold text-slate-900 tabular-nums">{def.currentStock}</span>
+                            {' '}· We suggest adding{' '}
+                            <span className="text-2xl font-semibold text-emerald-900 tabular-nums">{def.suggestedRestockQuantity}</span>
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -962,125 +899,234 @@ export default function PharmacyInventoryPage() {
                           data-agent-action="restock-deficit"
                           data-agent-risk="write"
                           data-agent-label={`Restock ${def.medicineName}`}
-                          className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-50"
+                          className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition disabled:opacity-50 shrink-0"
                         >
-                          {restockingMed === def.medicineName ? 'Restocking...' : 'Restock Deficit'}
+                          {restockingMed === def.medicineName ? 'Restocking...' : 'Restock now'}
                         </button>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>All surge-recommended essential medicines are sufficiently stocked.</span>
+                  <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-lg flex items-center gap-3">
+                    <CheckCircle2 className="w-6 h-6 text-emerald-900 shrink-0" />
+                    <span>You have enough of all the medicines we recommend for current alerts.</span>
                   </div>
                 )}
 
                 {deficitData.analysis?.satisfied?.length > 0 && (
-                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                      Sufficient Stock ({deficitData.analysis.satisfied.length})
+                  <div className="space-y-2 pt-4 border-t border-slate-200">
+                    <div className="text-lg font-semibold text-emerald-900">
+                      You have enough of these ({deficitData.analysis.satisfied.length})
                     </div>
                     {deficitData.analysis.satisfied.map((sat) => (
                       <div
                         key={sat.medicineName}
-                        className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
+                        className="px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-lg"
                       >
-                        <span className="text-slate-300">{sat.medicineName}</span>
-                        <span className="font-mono text-emerald-400">{sat.currentStock} units</span>
+                        <span className="text-slate-900">{sat.medicineName}</span>
+                        <span className="font-semibold text-emerald-900 tabular-nums">{sat.currentStock} in stock</span>
                       </div>
                     ))}
                   </div>
                 )}
               </>
             )}
-          </div>
+          </section>
+
+          {/* Shelf Inventory Table */}
+          <section aria-label="Medicines on your shelf" className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-6 py-5 border-b border-slate-200">
+              <h2 className="text-2xl font-semibold text-slate-900">
+                Medicines on your shelf ({inventory.length})
+              </h2>
+              {selectedPharmacy && (
+                <p className="text-base text-slate-700 mt-1">
+                  {selectedPharmacy.name} · License {selectedPharmacy.licenseNumber} · Pincode{' '}
+                  {selectedPharmacy.pincode}
+                </p>
+              )}
+            </div>
+
+            {loading ? (
+              <div className="p-10 text-center text-lg text-slate-700">Loading your medicines...</div>
+            ) : inventory.length === 0 ? (
+              <div className="p-10 text-center">
+                <Package className="w-12 h-12 text-slate-600 mx-auto mb-3" />
+                <p className="text-xl font-semibold text-slate-900">No medicines added yet</p>
+                <p className="text-lg text-slate-700 mt-1">
+                  Press &quot;Add a medicine&quot; above, or restock from the &quot;Running low&quot; list.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-lg">
+                  <thead className="bg-slate-100 border-b border-slate-200 text-slate-900 font-semibold">
+                    <tr>
+                      <th scope="col" className="p-4">Medicine</th>
+                      <th scope="col" className="p-4">In stock</th>
+                      <th scope="col" className="p-4">Keep at least</th>
+                      <th scope="col" className="p-4">Expires</th>
+                      <th scope="col" className="p-4">Stock level</th>
+                      <th scope="col" className="p-4 text-right">Change</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {inventory.map((item, itemIdx) => {
+                      const badge = getStockBadge(item);
+                      const itemEntityId = `${itemIdx}-${toAgentSlug(item.medicineName)}`;
+                      return (
+                        <tr key={item.medicineName}>
+                          <td className="p-4 align-top">
+                            <div className="font-semibold text-slate-900">{item.medicineName}</div>
+                            <div className="text-base text-slate-700">Batch {item.batchNumber || '—'}</div>
+                          </td>
+                          <td className="p-4 text-3xl font-semibold text-slate-900 tabular-nums">{item.quantity ?? 0}</td>
+                          <td className="p-4 text-slate-700 tabular-nums">{item.minimumRequired ?? 20}</td>
+                          <td className="p-4 text-slate-700 tabular-nums">{formatExpiry(item.expiryDate)}</td>
+                          <td className="p-4">
+                            <span
+                              className={`inline-flex px-3 py-1 rounded-lg text-base font-semibold border ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td className="p-4 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(item)}
+                                data-agent-id="inventory.btn.edit"
+                                data-agent-entity-id={itemEntityId}
+                                data-agent-action="edit-stock"
+                                data-agent-risk="write"
+                                data-agent-label={`Edit ${item.medicineName}`}
+                                className="min-h-12 px-4 text-lg font-semibold rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-slate-900 inline-flex items-center gap-2 transition"
+                                title="Edit Stock"
+                              >
+                                <Pencil className="w-5 h-5" aria-hidden="true" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteItem(item.medicineName)}
+                                data-agent-id="inventory.btn.delete"
+                                data-agent-entity-id={itemEntityId}
+                                data-agent-action="delete-stock"
+                                data-agent-risk="write"
+                                data-agent-label={`Remove ${item.medicineName}`}
+                                className="min-h-12 px-4 text-lg font-semibold rounded-xl bg-white hover:bg-red-50 border-2 border-red-700 text-red-900 inline-flex items-center gap-2 transition"
+                                title="Remove Stock"
+                              >
+                                <Trash2 className="w-5 h-5" aria-hidden="true" />
+                                Remove
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
         </div>
       </main>
 
       {/* Add / Edit Stock Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-white">
-                {editingMedicine ? `Update ${editingMedicine}` : 'Add Medicine to Inventory'}
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingMedicine ? `Update ${editingMedicine}` : 'Add a medicine'}
+            className="max-w-lg w-full max-h-[95vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between mb-5 gap-3">
+              <h3 className="text-2xl font-semibold text-slate-900">
+                {editingMedicine ? `Update ${editingMedicine}` : 'Add a medicine'}
               </h3>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="min-h-12 min-w-12 inline-flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100"
+                aria-label="Close"
               >
-                <X className="w-4 h-4" />
+                <X className="w-6 h-6" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveItem} className="space-y-4">
+            <form onSubmit={handleSaveItem} className="space-y-5">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Medicine Name</label>
+                <label htmlFor="inv-medicine-name" className="block text-base font-medium text-slate-900 mb-1">Medicine name</label>
                 <input
+                  id="inv-medicine-name"
                   type="text"
                   value={form.medicineName}
                   onChange={(e) => setForm((p) => ({ ...p, medicineName: e.target.value }))}
                   disabled={Boolean(editingMedicine)}
                   required
                   placeholder="Paracetamol 650mg"
-                  className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white disabled:opacity-60 focus:outline-none focus:border-blue-500"
+                  className="w-full min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 placeholder:text-slate-600 disabled:bg-slate-100 focus:outline-none focus:border-blue-700"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Quantity</label>
+                  <label htmlFor="inv-quantity" className="block text-base font-medium text-slate-900 mb-1">How many in stock</label>
                   <input
+                    id="inv-quantity"
                     type="number"
                     min="0"
                     value={form.quantity}
                     onChange={(e) => setForm((p) => ({ ...p, quantity: e.target.value }))}
                     required
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+                    className="w-full min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Min Required</label>
+                  <label htmlFor="inv-min-required" className="block text-base font-medium text-slate-900 mb-1">Keep at least</label>
                   <input
+                    id="inv-min-required"
                     type="number"
                     min="0"
                     value={form.minimumRequired}
                     onChange={(e) => setForm((p) => ({ ...p, minimumRequired: e.target.value }))}
                     required
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+                    className="w-full min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Batch Number</label>
+                  <label htmlFor="inv-batch" className="block text-base font-medium text-slate-900 mb-1">Batch number</label>
                   <input
+                    id="inv-batch"
                     type="text"
                     value={form.batchNumber}
                     onChange={(e) => setForm((p) => ({ ...p, batchNumber: e.target.value }))}
                     placeholder="BATCH-2026A"
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+                    className="w-full min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 placeholder:text-slate-600 focus:outline-none focus:border-blue-700"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Expiry Date</label>
+                  <label htmlFor="inv-expiry" className="block text-base font-medium text-slate-900 mb-1">Expiry date</label>
                   <input
+                    id="inv-expiry"
                     type="date"
                     value={form.expiryDate}
                     onChange={(e) => setForm((p) => ({ ...p, expiryDate: e.target.value }))}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+                    className="w-full min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold"
+                  className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-slate-900"
                 >
                   Cancel
                 </button>
@@ -1091,9 +1137,9 @@ export default function PharmacyInventoryPage() {
                   data-agent-action="submit-stock-modal"
                   data-agent-risk="write"
                   data-agent-label={editingMedicine ? 'Update Stock' : 'Add Stock'}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold disabled:opacity-50"
+                  className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50"
                 >
-                  {saving ? 'Saving...' : editingMedicine ? 'Update Stock' : 'Add Stock'}
+                  {saving ? 'Saving...' : editingMedicine ? 'Save changes' : 'Add medicine'}
                 </button>
               </div>
             </form>

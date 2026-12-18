@@ -33,22 +33,22 @@ function dedupeAlerts(list = []) {
 }
 
 const OUTCOME_REASON_OPTIONS = [
-  { value: '', label: 'Outcome (optional)' },
-  { value: 'CONFIRMED_SHORTAGE', label: 'Confirmed Shortage' },
-  { value: 'RESTOCKED', label: 'Restocked' },
-  { value: 'ALREADY_SUFFICIENT', label: 'Already Sufficient' },
-  { value: 'FALSE_ALARM', label: 'False Alarm' },
+  { value: '', label: 'Choose what happened' },
+  { value: 'CONFIRMED_SHORTAGE', label: 'Medicines were running short' },
+  { value: 'RESTOCKED', label: 'I restocked' },
+  { value: 'ALREADY_SUFFICIENT', label: 'I already had enough' },
+  { value: 'FALSE_ALARM', label: 'False alarm' },
 ];
 
 function getStatusBadge(status = 'ACTIVE') {
   const norm = String(status || 'ACTIVE').toUpperCase();
   if (norm === 'RESOLVED') {
-    return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+    return 'bg-emerald-50 text-emerald-900 border-emerald-300';
   }
   if (norm === 'ACKNOWLEDGED') {
-    return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    return 'bg-amber-50 text-amber-900 border-amber-300';
   }
-  return 'bg-rose-500/20 text-rose-400 border-rose-500/30';
+  return 'bg-red-50 text-red-900 border-red-300';
 }
 
 export default function PharmacyAlertsPage() {
@@ -208,7 +208,8 @@ export default function PharmacyAlertsPage() {
     setSimulating(true);
     setStatusError('');
     try {
-      const res = await fetch(`${BACKEND_BASE_URL}/api/pharmacy/simulate-surge`, {
+      const doFetch = authFetch || fetch;
+      const res = await doFetch(`${BACKEND_BASE_URL}/api/pharmacy/simulate-surge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -217,14 +218,22 @@ export default function PharmacyAlertsPage() {
           count: 5,
         }),
       });
-      const data = await res.json();
+      if (res.status === 401 || res.status === 403) {
+        setAuthPromptOpen(true);
+        setStatusError('Please sign in as a pharmacist to show a practice alert.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || data?.message || `Simulation failed (${res.status})`);
+      }
       if (data.alert) {
         handleIncomingSurge(data.alert);
       }
       await fetchAlerts(pincode);
     } catch (e) {
       console.error('Simulate surge failed:', e);
-      setStatusError('Failed to simulate regional outbreak surge.');
+      setStatusError(e.message || 'Failed to simulate regional outbreak surge.');
     } finally {
       setSimulating(false);
     }
@@ -497,35 +506,35 @@ export default function PharmacyAlertsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Header />
 
       {/* Live alert toast */}
       {latestSurgeToast && (
         <div
           role="status"
-          className="slip-in fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 max-w-md bg-slate-900 border border-rose-400 text-white p-4 rounded-xl shadow-2xl shadow-black/50 flex items-start gap-3"
+          className="slip-in fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 max-w-md bg-white border-2 border-red-700 text-slate-900 p-5 rounded-2xl shadow-xl flex items-start gap-3"
         >
           <div className="flex-1 min-w-0">
-            <p className="font-display font-semibold text-base">
-              New outbreak alert: <span className="capitalize">{latestSurgeToast.condition}</span>
+            <p className="font-display font-semibold text-xl">
+              New alert: <span className="capitalize">{latestSurgeToast.condition}</span> cases are rising
             </p>
-            <p className="text-sm mt-1 text-slate-300">
-              Pincode {latestSurgeToast.pincode}. {latestSurgeToast.queryCount} people asked in the last 24 hours.
+            <p className="text-base mt-1 text-slate-700">
+              Area {latestSurgeToast.pincode}. {latestSurgeToast.queryCount} people asked in the last 24 hours.
             </p>
             {latestSurgeToast.recommendedMedicines?.length > 0 && (
-              <p className="text-sm text-slate-400 mt-1">
-                Stock: {latestSurgeToast.recommendedMedicines.join(', ')}
+              <p className="text-base text-slate-700 mt-1">
+                Medicines to have: {latestSurgeToast.recommendedMedicines.join(', ')}
               </p>
             )}
           </div>
           <button
             type="button"
             onClick={() => setLatestSurgeToast(null)}
-            className="text-slate-400 hover:text-white p-1"
+            className="min-h-12 min-w-12 inline-flex items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100"
             aria-label="Dismiss notification"
           >
-            <X className="w-4 h-4" />
+            <X className="w-6 h-6" />
           </button>
         </div>
       )}
@@ -533,14 +542,14 @@ export default function PharmacyAlertsPage() {
       <main className="flex-1 max-w-6xl w-full mx-auto px-5 sm:px-8 py-10">
         <div className="mb-10 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
           <div>
-            <h1 className="text-3xl font-semibold text-white">Outbreak alerts</h1>
-            <p className="text-slate-300 mt-2 max-w-[60ch] leading-relaxed">
-              When 5 or more different people in a pincode ask about the same disease within 24 hours, an alert
-              appears here with the medicines to stock.
+            <h1 className="text-3xl sm:text-4xl font-semibold text-slate-900">Disease alerts near you</h1>
+            <p className="text-slate-700 mt-3 max-w-[60ch] leading-relaxed text-lg">
+              When 5 or more different people in an area ask about the same illness within 24 hours, an alert
+              appears here. It tells you which medicines to have on your shelf.
             </p>
-            <p className="mt-3 inline-flex items-center gap-2 text-sm text-slate-400">
+            <p className="mt-3 inline-flex items-center gap-2 text-base text-slate-700">
               <span
-                className={`w-2 h-2 rounded-full ${isConnected ? 'bg-blue-400' : 'bg-amber-400 animate-pulse'}`}
+                className={`w-3 h-3 rounded-full ${isConnected ? 'bg-emerald-600' : 'bg-amber-500 animate-pulse'}`}
                 aria-hidden="true"
               />
               {isConnected ? 'Live updates on' : 'Connecting to live updates'}
@@ -548,10 +557,10 @@ export default function PharmacyAlertsPage() {
           </div>
 
           <div className="flex flex-wrap items-end gap-3">
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-3">
               <div>
-                <label htmlFor="alerts-pincode" className="block text-sm text-slate-300 mb-1">
-                  Pincode
+                <label htmlFor="alerts-pincode" className="block text-base font-medium text-slate-900 mb-1">
+                  Area pincode
                 </label>
                 <input
                   id="alerts-pincode"
@@ -564,7 +573,7 @@ export default function PharmacyAlertsPage() {
                   data-agent-risk="read"
                   data-agent-label="Monitored Pincode Filter"
                   placeholder="560001"
-                  className="w-32 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-sm tabular-nums placeholder:text-slate-500 focus:border-blue-400 focus:outline-none"
+                  className="w-40 min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-slate-900 text-lg tabular-nums placeholder:text-slate-600 focus:border-blue-700 focus:outline-none"
                 />
               </div>
               <button
@@ -577,9 +586,9 @@ export default function PharmacyAlertsPage() {
                 data-agent-action="refresh-alerts"
                 data-agent-risk="read"
                 data-agent-label="Refresh Regional Alerts"
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-sm font-medium inline-flex items-center gap-2 transition"
+                className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-slate-900 inline-flex items-center gap-2 transition"
               >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
                 Refresh
               </button>
             </div>
@@ -592,21 +601,21 @@ export default function PharmacyAlertsPage() {
               data-agent-action="simulate-surge"
               data-agent-risk="write"
               data-agent-label="Trigger Dengue Outbreak Surge"
-              className="px-3 py-2 rounded-lg border border-slate-600 hover:border-slate-400 text-slate-100 text-sm font-medium transition disabled:opacity-50"
+              className="min-h-12 px-5 text-lg font-semibold rounded-xl border-2 border-slate-400 hover:bg-slate-100 text-slate-900 transition disabled:opacity-50"
             >
-              {simulating ? 'Simulating…' : 'Simulate a dengue outbreak'}
+              {simulating ? 'Creating a practice alert…' : 'Show a practice alert (dengue)'}
             </button>
           </div>
         </div>
 
         {authPromptOpen && (
-          <div className="mb-6 p-4 rounded-xl bg-slate-900 border border-amber-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="mb-6 p-5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <ShieldAlert className="w-7 h-7 text-amber-900 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
-                <h2 className="text-base font-semibold text-white">Sign in as a pharmacist to update alerts</h2>
-                <p className="text-sm text-slate-300 mt-0.5">
-                  Only pharmacists can acknowledge or resolve an alert.
+                <h2 className="text-xl font-semibold text-amber-900">Please sign in as a pharmacist</h2>
+                <p className="text-lg text-amber-900 mt-1">
+                  Only pharmacists can mark an alert as seen or resolved.
                 </p>
               </div>
             </div>
@@ -614,17 +623,17 @@ export default function PharmacyAlertsPage() {
               <button
                 type="button"
                 onClick={handleDemoPharmacist}
-                className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-sm transition"
+                className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition"
               >
                 Sign in as demo pharmacist
               </button>
               <button
                 type="button"
                 onClick={() => setAuthPromptOpen(false)}
-                className="p-2 text-slate-400 hover:text-white"
+                className="min-h-12 min-w-12 inline-flex items-center justify-center rounded-xl text-amber-900 hover:bg-amber-100"
                 aria-label="Dismiss"
               >
-                <X className="w-4 h-4" />
+                <X className="w-6 h-6" />
               </button>
             </div>
           </div>
@@ -633,28 +642,33 @@ export default function PharmacyAlertsPage() {
         {statusError && (
           <div
             role="alert"
-            className="mb-6 p-3.5 rounded-xl bg-slate-900 border border-rose-500/60 text-rose-200 text-sm flex items-center justify-between"
+            className="mb-6 p-4 rounded-2xl bg-red-50 border border-red-300 text-red-900 text-lg flex items-center justify-between gap-3"
           >
             <span>{statusError}</span>
-            <button type="button" onClick={() => setStatusError('')} className="text-rose-200 hover:text-white" aria-label="Dismiss">
-              <X className="w-4 h-4" />
+            <button
+              type="button"
+              onClick={() => setStatusError('')}
+              className="min-h-12 min-w-12 inline-flex items-center justify-center rounded-xl text-red-900 hover:bg-red-100"
+              aria-label="Dismiss"
+            >
+              <X className="w-6 h-6" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem] gap-10">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_22rem] gap-10">
           {/* Alert slips */}
           <section aria-label="Active alerts" className="space-y-6">
-            <h2 className="text-lg font-semibold text-white">
-              {alerts.length === 1 ? '1 active alert' : `${alerts.length} active alerts`}
+            <h2 className="text-2xl font-semibold text-slate-900">
+              {alerts.length === 1 ? '1 alert needs your attention' : `${alerts.length} alerts need your attention`}
             </h2>
 
             {alerts.length === 0 && !loading && (
-              <div className="p-8 border border-dashed border-slate-700 rounded-2xl">
-                <h3 className="font-display text-lg font-semibold text-white">No alerts for pincode {pincode}</h3>
-                <p className="text-slate-300 mt-2 max-w-[52ch] leading-relaxed">
-                  Fewer than 5 people have asked about the same disease here in the last 24 hours. To see how an
-                  alert looks, simulate a dengue outbreak.
+              <div className="p-8 bg-white border border-slate-200 rounded-2xl">
+                <h3 className="font-display text-xl font-semibold text-slate-900">No alerts for area {pincode}</h3>
+                <p className="text-slate-700 text-lg mt-2 max-w-[52ch] leading-relaxed">
+                  Fewer than 5 people have asked about the same illness here in the last 24 hours. To see what an
+                  alert looks like, press &quot;Show a practice alert&quot;.
                 </p>
               </div>
             )}
@@ -667,124 +681,139 @@ export default function PharmacyAlertsPage() {
               const selectedReason = outcomeReasons[alert.alertId] ?? alert.outcomeReason ?? '';
               const isSelected = selectedAlertId === (alert.alertId || key);
               const isCritical = String(alert.severity || '').toUpperCase().startsWith('CRITICAL');
+              const statusWord =
+                alertStatus === 'RESOLVED' ? 'Resolved' : alertStatus === 'ACKNOWLEDGED' ? 'Seen' : 'New';
               return (
                 <article
                   key={key}
                   onClick={() => setSelectedAlertId(alert.alertId || key)}
-                  className={`slip-in slip-edge bg-slate-100 text-slate-900 rounded-t-2xl px-6 pt-6 pb-10 cursor-pointer border-2 transition-colors shadow-xl shadow-black/40 ${
-                    isSelected ? 'border-blue-500' : 'border-transparent'
+                  className={`slip-in bg-white text-slate-900 rounded-2xl px-6 pt-6 pb-6 cursor-pointer border-2 transition-colors shadow-sm ${
+                    isSelected ? 'border-blue-700' : 'border-slate-200'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0">
-                      <h3 className="font-display text-2xl font-semibold text-slate-950 capitalize">
-                        {alert.condition}
+                      <h3 className="font-display text-2xl font-semibold text-slate-900">
+                        <span className="capitalize">{alert.condition}</span> cases are rising in {alert.pincode}
                       </h3>
-                      <p className="text-sm text-slate-600 mt-0.5">
-                        Pincode {alert.pincode}, last 24 hours
-                      </p>
+                      <p className="text-base text-slate-700 mt-1">In the last 24 hours</p>
                     </div>
-                    <div className="flex flex-wrap justify-end gap-1.5 shrink-0">
+                    <div className="flex flex-wrap justify-end gap-2 shrink-0">
                       <span
-                        className={`text-xs font-semibold px-2 py-1 rounded-md ${
-                          isCritical ? 'bg-rose-200 text-rose-950' : 'bg-amber-200 text-amber-950'
+                        className={`text-base font-semibold px-3 py-1 rounded-lg border ${
+                          isCritical
+                            ? 'bg-red-50 text-red-900 border-red-300'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
                         }`}
                       >
-                        {isCritical ? 'Critical' : 'Elevated'}
+                        {isCritical ? 'Very urgent' : 'Needs attention'}
                       </span>
                       <span
-                        className={`text-xs font-semibold px-2 py-1 rounded-md ${
+                        className={`text-base font-semibold px-3 py-1 rounded-lg border ${
                           alertStatus === 'RESOLVED'
-                            ? 'bg-blue-200 text-blue-950'
+                            ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
                             : alertStatus === 'ACKNOWLEDGED'
-                              ? 'bg-slate-300 text-slate-900'
-                              : 'bg-white text-slate-800 border border-slate-400'
+                              ? 'bg-slate-100 text-slate-900 border-slate-300'
+                              : 'bg-white text-slate-900 border-slate-400'
                         }`}
                       >
-                        {alertStatus.charAt(0) + alertStatus.slice(1).toLowerCase()}
+                        {statusWord}
                       </span>
                     </div>
                   </div>
 
-                  <div className="mt-5 border-y border-slate-300 py-4 flex items-baseline gap-3">
-                    <span className="font-display text-4xl font-semibold text-slate-950 tabular-nums">
+                  <div className="mt-5 border-y border-slate-200 py-4 flex items-baseline gap-3">
+                    <span className="font-display text-5xl font-semibold text-slate-900 tabular-nums">
                       {alert.queryCount}
                     </span>
-                    <span className="text-sm text-slate-600">different people asked</span>
+                    <span className="text-lg text-slate-700">different people asked</span>
                   </div>
 
-                  <p className="mt-5 text-sm font-semibold text-slate-950">Medicines to stock</p>
-                  <ul className="mt-2 grid sm:grid-cols-2 gap-x-6 gap-y-2">
+                  <p className="mt-5 text-lg font-semibold text-slate-900">
+                    What to do: check you have these medicines
+                  </p>
+                  <ul className="mt-3 grid sm:grid-cols-2 gap-x-6 gap-y-3">
                     {alert.recommendedMedicines?.map((med, i) => (
-                      <li key={i} className="flex items-center gap-2.5 text-sm text-slate-800">
-                        <span className="w-4 h-4 rounded-sm border border-slate-500 bg-white shrink-0" aria-hidden="true" />
+                      <li key={i} className="flex items-center gap-3 text-lg text-slate-900">
+                        <span className="w-5 h-5 rounded border-2 border-slate-500 bg-white shrink-0" aria-hidden="true" />
                         {med}
                       </li>
                     ))}
                   </ul>
 
-                  <div className="mt-6 flex flex-wrap items-center gap-2">
+                  <div className="mt-6 flex flex-col gap-4">
                     {alertStatus !== 'RESOLVED' && alert.alertId && (
-                      <select
-                        value={selectedReason}
-                        onChange={(e) =>
-                          setOutcomeReasons((prev) => ({
-                            ...prev,
-                            [alert.alertId]: e.target.value,
-                          }))
-                        }
-                        onClick={(e) => e.stopPropagation()}
-                        data-agent-id="alerts.select.outcome"
-                        data-agent-entity-id={alertSlug}
-                        data-agent-action="select-outcome-reason"
-                        data-agent-risk="read"
-                        data-agent-label="Alert Outcome Reason"
-                        className="px-2.5 py-2 rounded-lg bg-white border border-slate-400 text-slate-900 text-sm focus:border-blue-600 focus:outline-none"
-                        aria-label="Alert outcome reason"
-                      >
-                        {OUTCOME_REASON_OPTIONS.map((opt) => (
-                          <option key={opt.value || 'none'} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+                      <div>
+                        <label
+                          htmlFor={`outcome-${alertSlug}`}
+                          className="block text-base font-medium text-slate-900 mb-1"
+                        >
+                          What happened? (optional)
+                        </label>
+                        <select
+                          id={`outcome-${alertSlug}`}
+                          value={selectedReason}
+                          onChange={(e) =>
+                            setOutcomeReasons((prev) => ({
+                              ...prev,
+                              [alert.alertId]: e.target.value,
+                            }))
+                          }
+                          onClick={(e) => e.stopPropagation()}
+                          data-agent-id="alerts.select.outcome"
+                          data-agent-entity-id={alertSlug}
+                          data-agent-action="select-outcome-reason"
+                          data-agent-risk="read"
+                          data-agent-label="Alert Outcome Reason"
+                          className="w-full sm:w-auto min-h-12 px-4 rounded-xl bg-white border-2 border-slate-300 text-slate-900 text-lg focus:border-blue-700 focus:outline-none"
+                          aria-label="Alert outcome reason"
+                        >
+                          {OUTCOME_REASON_OPTIONS.map((opt) => (
+                            <option key={opt.value || 'none'} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     )}
-                    {alertStatus !== 'ACKNOWLEDGED' && alertStatus !== 'RESOLVED' && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          updateAlertStatus(alert.alertId, 'ACKNOWLEDGED');
-                        }}
-                        data-agent-id="alerts.btn.acknowledge"
-                        data-agent-entity-id={alertSlug}
-                        data-agent-action="acknowledge-alert"
-                        data-agent-risk="write"
-                        data-agent-label="Acknowledge Surge Alert"
-                        className="px-3 py-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-500 text-slate-900 text-sm font-semibold transition disabled:opacity-50"
-                      >
-                        Acknowledge
-                      </button>
-                    )}
-                    {alertStatus !== 'RESOLVED' && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          updateAlertStatus(alert.alertId, 'RESOLVED');
-                        }}
-                        data-agent-id="alerts.btn.resolve"
-                        data-agent-entity-id={alertSlug}
-                        data-agent-action="resolve-alert"
-                        data-agent-risk="write"
-                        data-agent-label="Resolve Surge Alert"
-                        className="px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold transition disabled:opacity-50"
-                      >
-                        Resolve
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {alertStatus !== 'ACKNOWLEDGED' && alertStatus !== 'RESOLVED' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateAlertStatus(alert.alertId, 'ACKNOWLEDGED');
+                          }}
+                          data-agent-id="alerts.btn.acknowledge"
+                          data-agent-entity-id={alertSlug}
+                          data-agent-action="acknowledge-alert"
+                          data-agent-risk="write"
+                          data-agent-label="Acknowledge Surge Alert"
+                          className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-400 text-slate-900 transition disabled:opacity-50"
+                        >
+                          Mark as seen
+                        </button>
+                      )}
+                      {alertStatus !== 'RESOLVED' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateAlertStatus(alert.alertId, 'RESOLVED');
+                          }}
+                          data-agent-id="alerts.btn.resolve"
+                          data-agent-entity-id={alertSlug}
+                          data-agent-action="resolve-alert"
+                          data-agent-risk="write"
+                          data-agent-label="Resolve Surge Alert"
+                          className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition disabled:opacity-50"
+                        >
+                          Resolved
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
@@ -792,33 +821,33 @@ export default function PharmacyAlertsPage() {
           </section>
 
           {/* Who is told */}
-          <aside className="lg:pt-11">
-            <h2 className="font-display text-lg font-semibold text-white">Who gets told</h2>
-            <p className="text-slate-300 mt-2 leading-relaxed">
-              Every registered pharmacy in pincode {pincode} sees a new alert on this page straight away and gets
-              the same stock list by email.
+          <aside className="lg:pt-12">
+            <h2 className="font-display text-2xl font-semibold text-slate-900">Who gets told</h2>
+            <p className="text-slate-700 text-lg mt-2 leading-relaxed">
+              Every registered pharmacy in area {pincode} sees a new alert on this page straight away and gets
+              the same medicine list by email.
             </p>
-            <dl className="mt-5 divide-y divide-slate-800 border-y border-slate-800 text-sm">
+            <dl className="mt-5 divide-y divide-slate-200 border-y border-slate-200 text-lg">
               <div className="py-3 flex items-baseline justify-between gap-4">
-                <dt className="text-slate-300">Registered pharmacies</dt>
-                <dd className="font-semibold text-white tabular-nums">
+                <dt className="text-slate-700">Registered pharmacies</dt>
+                <dd className="font-semibold text-slate-900 tabular-nums">
                   {pharmacyCount === null ? '…' : pharmacyCount}
                 </dd>
               </div>
               <div className="py-3 flex items-baseline justify-between gap-4">
-                <dt className="text-slate-300">Page updates</dt>
-                <dd className="font-semibold text-white">{isConnected ? 'Live' : 'Connecting'}</dd>
+                <dt className="text-slate-700">Page updates</dt>
+                <dd className="font-semibold text-slate-900">{isConnected ? 'Live' : 'Connecting'}</dd>
               </div>
               <div className="py-3 flex items-baseline justify-between gap-4">
-                <dt className="text-slate-300">Email</dt>
-                <dd className="font-semibold text-white">Sent with each new alert</dd>
+                <dt className="text-slate-700">Email</dt>
+                <dd className="font-semibold text-slate-900 text-right">Sent with each new alert</dd>
               </div>
             </dl>
             <Link
               href="/pharmacy/inventory"
-              className="mt-6 inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition"
+              className="mt-6 min-h-12 px-5 text-lg font-semibold rounded-xl inline-flex items-center gap-2 bg-blue-700 hover:bg-blue-800 text-white transition"
             >
-              <Package className="w-4 h-4" aria-hidden="true" />
+              <Package className="w-5 h-5" aria-hidden="true" />
               Check your stock
             </Link>
           </aside>

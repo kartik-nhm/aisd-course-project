@@ -34,7 +34,7 @@ function InlineText({ text }) {
     <>
       {parts.map((part, i) => {
         if (part.startsWith('**') && part.endsWith('**')) {
-          return <strong key={i} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+          return <strong key={i} className="font-semibold text-slate-900">{part.slice(2, -2)}</strong>;
         }
         return <span key={i}>{part}</span>;
       })}
@@ -169,7 +169,7 @@ function getResilientLocalAdvice(query) {
     {
       match: /(head|sar|tale|tali|thale|migraine)/i,
       slug: 'headache',
-      title: 'Cephalea & Tension / Migraine Headache Management',
+      title: 'Headache and migraine care',
       answer: 'Headache is commonly linked to screen strain, dehydration, sleep deficit, or migraine. Rest in a quiet, dark room and hydrate promptly.',
       home: ['Rest in a dimly lit, quiet room and drink 500ml water or ORS.', 'Apply a cool compress across temples and gently massage neck muscles.'],
       otc: ['Paracetamol 650mg with water (avoid NSAIDs on an empty stomach).'],
@@ -179,7 +179,7 @@ function getResilientLocalAdvice(query) {
     {
       match: /(fever|bukhar|jwara|chills)/i,
       slug: 'fever',
-      title: 'Acute Febrile Syndrome & Pyrexia Care',
+      title: 'Fever care',
       answer: 'Fever signals an active immune response. Prioritize oral hydration (ORS, water) and safe temperature monitoring.',
       home: ['Drink 3+ liters of fluids/ORS daily and rest in a ventilated room.', 'Use tepid water sponging if temperature exceeds 101°F.'],
       otc: ['Paracetamol 650mg every 6–8 hours after food (max 3g/24h). Avoid self-prescribed antibiotics or NSAIDs if dengue is suspected.'],
@@ -189,7 +189,7 @@ function getResilientLocalAdvice(query) {
     {
       match: /(cough|khansi|kemmu|cold|throat|gale)/i,
       slug: 'cough',
-      title: 'Upper Respiratory Tract Infection & Pharyngitis',
+      title: 'Cough, cold and sore throat',
       answer: 'Acute cough and throat irritation are typically viral or allergic. Mucosal hydration and steam inhalation speed recovery.',
       home: ['Warm salt-water gargles 3x daily and 10-minute steam inhalation.', 'Sip warm ginger-honey water or clear broths.'],
       otc: ['Cetirizine 10mg at bedtime for allergic runny nose; Paracetamol 650mg for throat pain/fever.'],
@@ -199,7 +199,7 @@ function getResilientLocalAdvice(query) {
     {
       match: /(stomach|pet|hotte|vomit|ulti|diarrhea|dast|acidity)/i,
       slug: 'stomach',
-      title: 'Acute Gastrointestinal Upset & Gastroenteritis',
+      title: 'Stomach upset and loose motions',
       answer: 'Stomach discomfort, nausea, or loose stools require gut rest and continuous oral rehydration.',
       home: ['Sip WHO-formula ORS in small frequent sips; follow bland BRAT diet.', 'Avoid spicy, oily, dairy, and caffeinated foods for 48 hours.'],
       otc: ['WHO ORS sachets; Antacid gel for burning epigastric acidity.'],
@@ -263,84 +263,84 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
     >
       {/* Avatar */}
       <div
-        className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
+        className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${
           isEmergencyMsg
-            ? 'bg-rose-600/20 border-rose-500/40'
+            ? 'bg-rose-50 border-rose-300'
             : isClarificationMsg
-            ? 'bg-amber-600/20 border-amber-500/40'
-            : 'bg-blue-600/20 border-blue-500/25'
+            ? 'bg-amber-50 border-amber-300'
+            : 'bg-blue-50 border-blue-300'
         }`}
       >
         {isEmergencyMsg ? (
-          <ShieldAlert className="w-4 h-4 text-rose-400" />
+          <ShieldAlert className="w-6 h-6 text-rose-700" />
         ) : isClarificationMsg ? (
-          <HelpCircle className="w-4 h-4 text-amber-400" />
+          <HelpCircle className="w-6 h-6 text-amber-800" />
         ) : (
-          <Bot className="w-4 h-4 text-blue-400" />
+          <Bot className="w-6 h-6 text-blue-700" />
         )}
       </div>
 
-      <div className="flex-1 min-w-0 max-w-[88%]">
+      <div className="flex-1 min-w-0 max-w-full sm:max-w-[88%]">
         {/* Clean metadata header */}
-        <div className="flex flex-wrap items-center gap-2 mb-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 mb-2 text-lg">
           <span
             className={`font-semibold ${
-              isEmergencyMsg ? 'text-rose-400' : isClarificationMsg ? 'text-amber-300' : 'text-blue-400'
+              isEmergencyMsg ? 'text-rose-700' : isClarificationMsg ? 'text-amber-800' : 'text-blue-700'
             }`}
           >
             {isClarificationMsg
-              ? 'Clinical Triage Clarification Needed'
-              : message.conditionTitle || 'Clinical Assessment'}
+              ? 'I need a little more detail'
+              : message.conditionTitle || 'Health guidance'}
           </span>
           {message.detectedLang && (
-            <span className="text-[10px] text-slate-400 px-1.5 py-0.5 rounded bg-slate-800/80">
+            <span className="text-base text-slate-700 px-2 py-1 rounded bg-slate-100">
               {message.detectedLang}
             </span>
           )}
           {message.isOffline && (
-            <span className="text-[10px] text-amber-300 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 flex items-center gap-1">
-              <WifiOff className="w-3 h-3" />
-              Offline Fallback Mode
+            <span className="text-base text-amber-800 px-2 py-1 rounded bg-amber-50 border border-amber-300 flex items-center gap-1">
+              <WifiOff className="w-4 h-4" />
+              No internet: basic advice only
             </span>
           )}
           {message.ragTelemetry?.model && (
-            <span className="text-[10px] text-purple-300 font-mono px-1.5 py-0.5 rounded bg-purple-500/10 border border-purple-500/20">
+            <span className="text-base text-purple-700 font-mono px-2 py-1 rounded bg-purple-50 border border-purple-300">
               {message.ragTelemetry.model}
             </span>
           )}
           {message.ragTelemetry?.isRagRetrieved && (
-            <span className="text-[10px] text-indigo-300 px-1.5 py-0.5 rounded bg-indigo-500/10">
-              RAG Verified
+            <span className="text-base text-indigo-700 px-2 py-1 rounded bg-indigo-50">
+              Checked against trusted sources
             </span>
           )}
         </div>
 
         {/* Self-harm crisis banner: caring, with helplines instead of ambulance buttons */}
         {message.isCrisis && (
-          <div className="mb-3 p-3.5 rounded-xl bg-indigo-950/90 border-2 border-indigo-400 text-indigo-100 shadow-lg space-y-2.5">
-            <div className="text-xs font-extrabold tracking-wide text-indigo-200 uppercase">
+          <div className="mb-3 p-5 rounded-2xl bg-indigo-50 border-2 border-indigo-600 text-indigo-900 space-y-3">
+            <div className="text-xl font-extrabold text-indigo-900">
               You are not alone. Support is available right now
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <a
                 href="tel:14416"
-                className="px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                className="min-h-12 px-5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-lg font-bold flex items-center gap-2 shadow-sm transition"
               >
-                <PhoneCall className="w-3.5 h-3.5" />
-                Call Tele-MANAS 14416
+                <PhoneCall className="w-5 h-5" />
+                Call helpline 14416
               </a>
               <a
                 href="tel:18008914416"
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                className="min-h-12 px-5 rounded-xl bg-indigo-700 hover:bg-indigo-700 text-white text-lg font-bold flex items-center gap-2 shadow-sm transition"
               >
-                <PhoneCall className="w-3.5 h-3.5" />
+                <PhoneCall className="w-5 h-5" />
                 1-800-891-4416
               </a>
               <a
                 href="tel:112"
-                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                className="min-h-12 px-5 rounded-xl bg-rose-700 hover:bg-rose-700 text-white text-lg font-bold flex items-center gap-2 shadow-sm transition"
               >
-                <PhoneCall className="w-3.5 h-3.5" />
+                <PhoneCall className="w-5 h-5" />
                 Call 112 Emergency
               </a>
             </div>
@@ -349,55 +349,55 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
 
         {/* "See a doctor today" banner for urgent but non-emergency red flags */}
         {message.isUrgent && !isEmergencyMsg && (
-          <div className="mb-3 p-3.5 rounded-xl bg-amber-950/80 border-2 border-amber-500 text-amber-100 shadow-lg space-y-2.5">
-            <div className="text-xs font-extrabold tracking-wide text-amber-200 uppercase">
+          <div className="mb-3 p-5 rounded-2xl bg-amber-50 border-2 border-amber-600 text-amber-900 space-y-3">
+            <div className="text-xl font-extrabold text-amber-900">
               Please see a doctor today
             </div>
             <Link
               href="/patient/consultation"
-              className="inline-flex px-3 py-1.5 rounded-lg bg-white text-amber-900 hover:bg-amber-100 text-xs font-bold items-center gap-1.5 transition"
+              className="inline-flex min-h-12 px-5 rounded-xl bg-white text-amber-900 hover:bg-amber-100 text-lg font-bold items-center gap-2 transition"
             >
-              <Stethoscope className="w-3.5 h-3.5" />
-              Book a Consultation
+              <Stethoscope className="w-5 h-5" />
+              Talk to a doctor
             </Link>
           </div>
         )}
 
         {/* High-Contrast Crimson Emergency Intercept Banner */}
         {isEmergencyMsg && !message.isCrisis && (
-          <div className="mb-3 p-3.5 rounded-xl bg-rose-950/90 border-2 border-rose-500 text-rose-100 shadow-lg space-y-2.5">
+          <div className="mb-3 p-5 rounded-2xl bg-rose-50 border-2 border-rose-600 text-rose-900 space-y-3">
             <div className="flex items-start gap-2.5">
-              <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5 animate-pulse" />
+              <ShieldAlert className="w-5 h-5 text-rose-700 shrink-0 mt-0.5 animate-pulse" />
               <div>
-                <div className="text-xs font-extrabold tracking-wide text-rose-200 uppercase">
-                  Emergency Medical Warning — Immediate Clinical Attention Required
+                <div className="text-xl font-extrabold text-rose-900">
+                  This may be an emergency. Get help now.
                 </div>
-                <p className="text-[11px] text-rose-200/90 mt-0.5 leading-relaxed">
-                  High-risk red-flag symptoms detected. Do not delay emergency hospital evaluation.
+                <p className="text-lg text-rose-900 mt-1 leading-relaxed">
+                  Your symptoms may be serious. Please call for help or go to a hospital right away.
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <a
                 href="tel:108"
-                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                className="min-h-12 px-5 rounded-xl bg-rose-700 hover:bg-rose-700 text-white text-lg font-bold flex items-center gap-2 shadow-sm transition"
               >
-                <PhoneCall className="w-3.5 h-3.5" />
+                <PhoneCall className="w-5 h-5" />
                 Call 108 Ambulance
               </a>
               <a
                 href="tel:112"
-                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                className="min-h-12 px-5 rounded-xl bg-rose-700 hover:bg-rose-700 text-white text-lg font-bold flex items-center gap-2 shadow-sm transition"
               >
-                <PhoneCall className="w-3.5 h-3.5" />
+                <PhoneCall className="w-5 h-5" />
                 Call 112 Emergency
               </a>
               <Link
                 href="/patient/consultation"
-                className="px-3 py-1.5 rounded-lg bg-white text-rose-900 hover:bg-rose-100 text-xs font-bold flex items-center gap-1.5 transition"
+                className="min-h-12 px-5 rounded-xl bg-white text-rose-900 hover:bg-rose-100 text-lg font-bold flex items-center gap-2 transition"
               >
-                <Stethoscope className="w-3.5 h-3.5" />
-                Book Urgent Doctor Consult
+                <Stethoscope className="w-5 h-5" />
+                Talk to a doctor now
               </Link>
             </div>
           </div>
@@ -406,10 +406,10 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
         {/* Narrative / Doctor Answer */}
         {message.answer && (
           <div
-            className={`text-sm text-slate-200 leading-relaxed mb-3 rounded-xl p-3.5 shadow-sm border ${
+            className={`text-lg text-slate-900 leading-relaxed mb-3 rounded-2xl p-5 border ${
               isClarificationMsg
-                ? 'bg-amber-500/10 border-amber-500/30'
-                : 'bg-slate-900/60 border-slate-800/80'
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-white border-slate-200'
             }`}
           >
             <InlineText text={message.answer} />
@@ -424,36 +424,36 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
               return (
                 <div
                   key={si}
-                  className={`rounded-xl p-3.5 ${
+                  className={`rounded-2xl p-5 ${
                     isAlert
-                      ? 'bg-rose-500/8 border border-rose-500/20'
-                      : 'bg-slate-900/80 border border-slate-800'
+                      ? 'bg-rose-50 border border-rose-300'
+                      : 'bg-white border border-slate-200'
                   }`}
                 >
                   <div className="flex items-center gap-2 mb-2">
                     <SectionIcon
                       type={section.icon}
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isAlert ? 'text-rose-400' : 'text-blue-400'
+                      className={`w-6 h-6 shrink-0 ${
+                        isAlert ? 'text-rose-700' : 'text-blue-700'
                       }`}
                     />
                     <span
-                      className={`text-xs font-semibold ${
-                        isAlert ? 'text-rose-300' : 'text-slate-200'
+                      className={`text-xl font-bold ${
+                        isAlert ? 'text-rose-900' : 'text-slate-900'
                       }`}
                     >
                       {section.heading}
                     </span>
                   </div>
                   {section.subtext && (
-                    <p className="text-[11px] text-slate-400 mb-2 italic">{section.subtext}</p>
+                    <p className="text-lg text-slate-700 mb-2 italic">{section.subtext}</p>
                   )}
-                  <ul className="space-y-1.5">
+                  <ul className="space-y-2">
                     {section.items.map((item, ii) => (
-                      <li key={ii} className="flex items-start gap-2 text-xs text-slate-300 leading-relaxed">
+                      <li key={ii} className="flex items-start gap-3 text-lg text-slate-800 leading-relaxed">
                         <span
-                          className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isAlert ? 'bg-rose-400' : 'bg-blue-500'
+                          className={`mt-2.5 w-2 h-2 rounded-full shrink-0 ${
+                            isAlert ? 'bg-rose-600' : 'bg-blue-700'
                           }`}
                         />
                         <InlineText text={item} />
@@ -468,17 +468,17 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
 
         {/* Fallback plain text */}
         {!hasSections && !message.sections && message.text && message.text !== message.answer && (
-          <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">
+          <p className="text-lg text-slate-800 leading-relaxed whitespace-pre-wrap">
             {message.text}
           </p>
         )}
 
         {/* Reliable source passages (MedlinePlus, U.S. National Library of Medicine) */}
         {message.sources && message.sources.length > 0 && (
-          <div className="mt-3.5 pt-3 border-t border-slate-800/80 space-y-2.5">
-            <p className="text-xs text-slate-400">From MedlinePlus, U.S. National Library of Medicine</p>
+          <div className="mt-3.5 pt-3 border-t border-slate-200 space-y-2.5">
+            <p className="text-lg text-slate-700">Read more from MedlinePlus (a trusted health website)</p>
             {message.sources.map((src) => (
-              <div key={src.url} className="text-sm text-slate-300 leading-relaxed">
+              <div key={src.url} className="text-lg text-slate-700 leading-relaxed">
                 <a
                   href={src.url}
                   target="_blank"
@@ -487,11 +487,11 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
                   data-agent-action="open-source"
                   data-agent-risk="read"
                   data-agent-label={`Open MedlinePlus page: ${src.title}`}
-                  className="font-semibold text-blue-300 hover:text-blue-200 underline underline-offset-4"
+                  className="font-semibold text-blue-700 hover:text-blue-900 underline underline-offset-4"
                 >
                   {src.title}
                 </a>
-                <p className="mt-1 text-slate-300">{src.excerpt}</p>
+                <p className="mt-1 text-slate-700">{src.excerpt}</p>
               </div>
             ))}
           </div>
@@ -499,18 +499,18 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
 
         {/* Suggested Interactive Follow-up Questions / Clarification Quick-Reply Chips */}
         {((message.followUps && message.followUps.length > 0) || isClarificationMsg) && (
-          <div className="mt-3.5 pt-3 border-t border-slate-800/80">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 mb-2">
+          <div className="mt-3.5 pt-3 border-t border-slate-200">
+            <div className="flex items-center gap-2 text-lg font-semibold text-slate-900 mb-3">
               {isClarificationMsg ? (
-                <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+                <HelpCircle className="w-5 h-5 text-amber-800" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <Sparkles className="w-5 h-5 text-amber-800" />
               )}
               <span>
-                {isClarificationMsg ? 'Tap to Clarify Symptoms:' : 'Suggested Follow-up Questions:'}
+                {isClarificationMsg ? 'Tap the answer that fits you:' : 'You could also ask:'}
               </span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {(message.followUps?.length > 0
                 ? message.followUps
                 : ['Symptoms started today', 'I have a fever too', 'Pain is severe or worsening']
@@ -524,14 +524,14 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
                   data-agent-action="select-followup"
                   data-agent-risk="write"
                   data-agent-label={`Follow-up prompt ${qi + 1}`}
-                  className={`text-left px-2.5 py-1.5 rounded-lg border text-xs transition group flex items-center gap-1.5 ${
+                  className={`text-left min-h-12 px-4 py-2 rounded-xl border-2 text-lg transition group flex items-center gap-2 ${
                     isClarificationMsg
-                      ? 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-200 hover:text-white'
-                      : 'bg-slate-900/90 hover:bg-slate-800 border-slate-800 hover:border-blue-500/40 text-blue-300 hover:text-white'
+                      ? 'bg-amber-50 hover:bg-amber-50 border-amber-300 text-amber-800 hover:text-slate-900'
+                      : 'bg-white hover:bg-slate-100 border-slate-200 hover:border-blue-300 text-blue-700 hover:text-slate-900'
                   }`}
                 >
                   <span>{q}</span>
-                  <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-blue-400 group-hover:translate-x-0.5 transition shrink-0" />
+                  <ArrowRight className="w-5 h-5 text-slate-600 group-hover:text-blue-700 group-hover:translate-x-0.5 transition shrink-0" />
                 </button>
               ))}
             </div>
@@ -540,13 +540,13 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
 
         {/* Disclaimer */}
         {message.disclaimer && (
-          <div className="mt-3 flex items-start gap-2 p-2.5 rounded-lg bg-amber-500/8 border border-amber-500/15">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-            <p className="text-[11px] text-amber-200/80 leading-relaxed">{message.disclaimer}</p>
+          <div className="mt-3 flex items-start gap-3 p-4 rounded-xl bg-amber-50 border border-amber-300">
+            <AlertTriangle className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+            <p className="text-lg text-amber-900 leading-relaxed">{message.disclaimer}</p>
           </div>
         )}
 
-        <div className="mt-2 text-[10px] text-slate-500 font-mono">{message.timestamp}</div>
+        <div className="mt-2 text-base text-slate-700">{message.timestamp}</div>
       </div>
     </div>
   );
@@ -556,17 +556,17 @@ function AssistantMessage({ message, isLatest, onSelectPrompt }) {
 function UserMessage({ message }) {
   return (
     <div className="flex items-start gap-3 justify-end animate-slideInRight">
-      <div className="max-w-[75%]">
-        <div className="bg-blue-600 text-white rounded-2xl rounded-tr-sm px-4 py-3 text-sm leading-relaxed shadow-sm shadow-blue-600/20">
+      <div className="max-w-[85%]">
+        <div className="bg-blue-700 text-white rounded-2xl rounded-tr-sm px-5 py-4 text-lg leading-relaxed">
           {message.text}
         </div>
-        <div className="mt-1 text-[10px] text-slate-500 font-mono text-right">
+        <div className="mt-1 text-base text-slate-700 text-right">
           {message.timestamp}
           {message.pincode && <span className="ml-1.5 text-slate-600">· {message.pincode}</span>}
         </div>
       </div>
-      <div className="w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0 mt-0.5">
-        <User className="w-4 h-4 text-slate-300" />
+      <div className="w-11 h-11 rounded-xl bg-slate-100 border border-slate-300 flex items-center justify-center shrink-0 mt-0.5">
+        <User className="w-6 h-6 text-slate-700" />
       </div>
     </div>
   );
@@ -576,14 +576,14 @@ function UserMessage({ message }) {
 function TypingIndicator() {
   return (
     <div className="flex items-start gap-3 animate-slideIn">
-      <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/25 flex items-center justify-center shrink-0">
-        <Bot className="w-4 h-4 text-blue-400" />
+      <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-300 flex items-center justify-center shrink-0">
+        <Bot className="w-6 h-6 text-blue-700" />
       </div>
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-1.5">
+      <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-4 py-3 flex items-center gap-1.5">
         <span className="w-2 h-2 rounded-full bg-slate-500 animate-bounce" style={{ animationDelay: '0ms' }} />
         <span className="w-2 h-2 rounded-full bg-slate-500 animate-bounce" style={{ animationDelay: '150ms' }} />
         <span className="w-2 h-2 rounded-full bg-slate-500 animate-bounce" style={{ animationDelay: '300ms' }} />
-        <span className="ml-1.5 text-xs text-slate-400">Analyzing query...</span>
+        <span className="ml-1.5 text-lg text-slate-700">Thinking about your question...</span>
       </div>
     </div>
   );
@@ -597,8 +597,8 @@ export default function MultilingualChatPage() {
     {
       id: 'm-init',
       sender: 'assistant',
-      answer: 'Hello! I\'m your Multilingual Medical AI Assistant. Ask health questions in English, Romanized Hindi (Hinglish), or Romanized Kannada (Kanglish) and I\'ll provide personalized clinical guidance.',
-      conditionTitle: 'Clinical Triage & Assessment',
+      answer: 'Hello! I am your health assistant. Tell me how you are feeling, in English, Hindi or Kannada, and I will give you simple advice. Type below, or tap one of the examples.',
+      conditionTitle: 'Health assistant',
       sections: null,
       followUps: [
         'stomach ache during menstruation any remedies?',
@@ -784,10 +784,10 @@ export default function MultilingualChatPage() {
   }, [registerTool, pincode]);
 
   const samplePrompts = [
-    { label: 'Fall Trauma', text: 'my stomach is paining due to a fall' },
-    { label: 'Period Pain', text: 'stomach ache during menstruation any remedies?' },
-    { label: 'Hinglish', text: 'Mujhe 3 din se tez bukhar aur sar dard ho raha hai' },
-    { label: 'Chest Triage', text: 'Left side chest tightness and shortness of breath' },
+    { label: 'After a fall', text: 'my stomach is paining due to a fall' },
+    { label: 'Stomach pain', text: 'stomach ache during menstruation any remedies?' },
+    { label: 'Fever (Hindi)', text: 'Mujhe 3 din se tez bukhar aur sar dard ho raha hai' },
+    { label: 'Chest pain', text: 'Left side chest tightness and shortness of breath' },
   ];
 
   const handleSend = async (textToSend) => {
@@ -899,7 +899,7 @@ export default function MultilingualChatPage() {
           conditionTitle: fallback.conditionTitle,
           sections: fallback.sections,
           followUps: fallback.followUps || [],
-          disclaimer: '⚠️ MANDATORY DISCLAIMER: AI clinical support guidance in resilient offline mode. Please consult a licensed physician or call 108 / 112 if severe symptoms develop.',
+          disclaimer: 'Important: you are offline, so this is only basic advice. Please see a doctor, or call 108 or 112 if you feel very unwell.',
           detectedLang: fallback.detectedLang,
           detectedCondition: fallback.conditionSlug,
           intent: fallback.intent,
@@ -917,7 +917,7 @@ export default function MultilingualChatPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <style>{`
         @keyframes slideIn {
           from { opacity: 0; transform: translateY(10px); }
@@ -935,24 +935,24 @@ export default function MultilingualChatPage() {
 
       <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-8 flex flex-col">
         {/* Page Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between pb-5 border-b border-slate-800 gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between pb-5 border-b border-slate-200 gap-4 mb-6">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <div className="w-8 h-8 rounded-xl bg-blue-600/15 border border-blue-500/25 flex items-center justify-center">
-                <MessageCircle className="w-4 h-4 text-blue-400" />
+            <div className="flex items-center gap-3 mb-2">
+              <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-300 flex items-center justify-center">
+                <MessageCircle className="w-7 h-7 text-blue-700" />
               </div>
-              <h1 className="text-lg font-bold tracking-tight text-white">
-                Vernacular Clinical AI
+              <h1 className="text-3xl font-bold tracking-tight text-slate-900">
+                Ask about your health
               </h1>
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Qwen3.8-27B (AMD TokenLab) · Vector RAG · Hinglish & Kanglish
+            <p className="text-lg text-slate-800 leading-relaxed rounded-2xl border border-blue-300 bg-blue-50 px-5 py-4 max-w-xl">
+              <strong>What to do here:</strong> Type how you feel in the box at the bottom and press the blue &quot;Send&quot; button. You can write in English, Hindi or Kannada. This is advice only and does not replace a doctor.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl text-xs">
-            <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-            <label htmlFor="chat-pincode" className="text-slate-400">Your pincode</label>
+          <div className="flex items-center gap-3 bg-white border border-slate-300 px-4 py-2 rounded-xl text-lg min-h-12">
+            <MapPin className="w-5 h-5 text-rose-700 shrink-0" />
+            <label htmlFor="chat-pincode" className="font-semibold text-slate-900">Your pincode</label>
             <input
               id="chat-pincode"
               type="text"
@@ -965,40 +965,40 @@ export default function MultilingualChatPage() {
               data-agent-action="select-pincode"
               data-agent-risk="read"
               data-agent-label="Your Pincode"
-              className="w-20 bg-transparent text-white font-mono text-xs placeholder:text-slate-500 focus:outline-none"
+              className="w-28 bg-transparent text-slate-900 font-mono text-lg placeholder:text-slate-600 focus:outline-none"
             />
           </div>
         </div>
 
         {/* Surge Alert Banner */}
         {surgeAlert && (
-          <div className="mb-5 p-3.5 rounded-xl bg-amber-500/8 border border-amber-500/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-slideIn">
+          <div className="mb-5 p-5 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-slideIn">
             <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-6 h-6 text-amber-800 shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-semibold text-amber-200">
-                  Regional Outbreak Alert — Pincode {surgeAlert.pincode}
+                <p className="text-xl font-bold text-amber-900">
+                  Illness alert in your area (pincode {surgeAlert.pincode})
                 </p>
-                <p className="text-xs text-amber-300/70 mt-0.5">
-                  {surgeAlert.count} queries for <strong className="capitalize">{surgeAlert.condition}</strong> in 24h. Pharmacies notified via STOMP.
+                <p className="text-lg text-amber-900 mt-1">
+                  {surgeAlert.count} people asked about <strong className="capitalize">{surgeAlert.condition}</strong> in the last day. Nearby pharmacies have been told.
                 </p>
               </div>
             </div>
             <Link
               href="/pharmacy/alerts"
-              className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-semibold text-xs flex items-center gap-1.5 hover:bg-amber-400 transition"
+              className="shrink-0 min-h-12 px-5 rounded-xl bg-amber-700 text-white font-semibold text-lg flex items-center gap-2 hover:bg-amber-800 transition"
             >
-              <Building2 className="w-3 h-3" />
-              Pharmacy Dashboard
-              <ArrowRight className="w-3 h-3" />
+              <Building2 className="w-5 h-5" />
+              Pharmacy alerts
+              <ArrowRight className="w-5 h-5" />
             </Link>
           </div>
         )}
 
         {/* Chat Window */}
-        <div className="flex-1 flex flex-col bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+        <div className="flex-1 flex flex-col bg-white border border-slate-200 rounded-2xl overflow-hidden">
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-5 min-h-[460px] max-h-[560px] scroll-smooth">
+          <div className="flex-1 overflow-y-auto p-5 space-y-5 min-h-[460px] max-h-[60vh] scroll-smooth">
             {messages.map((m, idx) => {
               const isUser = m.sender === 'user';
               const isLatest = idx === messages.length - 1;
@@ -1020,8 +1020,9 @@ export default function MultilingualChatPage() {
 
           {/* Quick Prompts (shown only on initial screen to avoid clutter) */}
           {messages.length <= 1 && (
-            <div className="px-4 py-2.5 border-t border-slate-800/60 bg-slate-950/50">
-              <div className="flex flex-wrap gap-1.5">
+            <div className="px-4 py-3 border-t border-slate-200 bg-white">
+              <p className="mb-2 text-lg font-semibold text-slate-900">Tap an example to try it:</p>
+              <div className="flex flex-wrap gap-2">
                 {samplePrompts.map((p, i) => (
                   <button
                     key={i}
@@ -1033,10 +1034,9 @@ export default function MultilingualChatPage() {
                     data-agent-action="select-sample-prompt"
                     data-agent-risk="write"
                     data-agent-label={p.label}
-                    className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 hover:text-white transition flex items-center gap-1.5"
+                    className="min-h-12 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-lg text-slate-800 hover:text-slate-900 transition flex items-center gap-2"
                   >
-                    <span className="text-[10px] text-blue-400 font-semibold">{p.label}</span>
-                    <span className="truncate max-w-[220px]">{p.text}</span>
+                    <span className="text-lg text-blue-800 font-semibold">{p.label}</span>
                   </button>
                 ))}
               </div>
@@ -1044,12 +1044,15 @@ export default function MultilingualChatPage() {
           )}
 
           {/* Input Bar */}
-          <div className="p-3 border-t border-slate-800 bg-slate-950/80">
+          <div className="p-4 border-t border-slate-200 bg-white">
             <form
               onSubmit={(e) => { e.preventDefault(); handleSend(); }}
-              className="flex items-center gap-2"
+              className="flex flex-col gap-2"
             >
+              <label htmlFor="chat-message-input" className="text-lg font-semibold text-slate-900">Tell me how you feel</label>
+              <div className="flex items-center gap-3">
               <input
+                id="chat-message-input"
                 ref={inputRef}
                 type="text"
                 value={inputMessage}
@@ -1058,8 +1061,8 @@ export default function MultilingualChatPage() {
                 data-agent-action="input-symptom"
                 data-agent-risk="read"
                 data-agent-label="Symptom Message Input"
-                placeholder="Describe symptoms in Hindi, Kannada or English…"
-                className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/60 transition"
+                placeholder="For example: I have had a fever for 2 days"
+                className="flex-1 min-h-12 bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-lg text-slate-900 placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
               />
               <button
                 type="submit"
@@ -1068,13 +1071,15 @@ export default function MultilingualChatPage() {
                 data-agent-action="send-message"
                 data-agent-risk="write"
                 data-agent-label="Send Symptom Message"
-                className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition flex items-center justify-center shrink-0 shadow-sm shadow-blue-600/30"
+                className="min-h-12 px-5 gap-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-40 text-white text-lg font-semibold transition flex items-center justify-center shrink-0"
               >
                 {loading
-                  ? <RefreshCw className="w-4 h-4 animate-spin" />
-                  : <Send className="w-4 h-4" />
+                  ? <RefreshCw className="w-5 h-5 animate-spin" />
+                  : <Send className="w-5 h-5" />
                 }
+                {loading ? 'Sending' : 'Send'}
               </button>
+              </div>
             </form>
           </div>
         </div>

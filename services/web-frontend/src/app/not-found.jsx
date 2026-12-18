@@ -4,38 +4,37 @@ import { FileQuestion, Home, Stethoscope, FileText } from 'lucide-react';
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-4">
-      <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center shadow-xl">
-        <div className="w-14 h-14 rounded-2xl bg-blue-500/10 border border-blue-500/30 text-blue-400 flex items-center justify-center mx-auto mb-4">
-          <FileQuestion className="w-7 h-7" />
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center px-4 py-10">
+      <div className="max-w-xl w-full bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-sm">
+        <div className="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center mx-auto mb-4">
+          <FileQuestion className="w-8 h-8" aria-hidden="true" />
         </div>
-        <span className="text-xs font-mono uppercase tracking-widest text-blue-400">Error 404</span>
-        <h1 className="text-2xl font-bold text-white mt-1">Page Not Found</h1>
-        <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-          The requested telehealth route does not exist or has been moved.
+        <h1 className="text-3xl sm:text-4xl font-bold text-slate-900">We could not find that page</h1>
+        <p className="text-lg text-slate-700 mt-3">
+          The page may have moved. Please choose where you would like to go.
         </p>
 
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-8 flex flex-col gap-3">
           <Link
             href="/"
-            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-2 transition"
+            className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white inline-flex items-center justify-center gap-2"
           >
-            <Home className="w-3.5 h-3.5" />
-            Platform Overview
+            <Home className="w-5 h-5" aria-hidden="true" />
+            Go to the home page
           </Link>
           <Link
             href="/patient/records"
-            className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 transition"
+            className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 inline-flex items-center justify-center gap-2"
           >
-            <FileText className="w-3.5 h-3.5" />
-            Patient Records
+            <FileText className="w-5 h-5" aria-hidden="true" />
+            My health records
           </Link>
           <Link
             href="/doctor/queue"
-            className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 transition"
+            className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 inline-flex items-center justify-center gap-2"
           >
-            <Stethoscope className="w-3.5 h-3.5" />
-            Doctor Hub
+            <Stethoscope className="w-5 h-5" aria-hidden="true" />
+            Doctor patient list
           </Link>
         </div>
       </div>

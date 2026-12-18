@@ -20,6 +20,9 @@ import {
   Sparkles,
   MapPin,
   HeartPulse,
+  Wifi,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { BACKEND_BASE_URL } from '@/lib/runtime-config';
 import { useAuth } from '@/lib/auth-context';
@@ -34,35 +37,43 @@ const DEMO_PERSONAS = [
 const NAV_GROUPS = [
   {
     id: 'patient',
-    label: 'Patient Care',
+    label: 'Patient',
     icon: HeartPulse,
     matchPrefix: '/patient',
+    allowedRoles: ['patient', 'admin'],
     agentId: 'nav.group.patient',
     items: [
       {
-        label: 'Consultation',
-        description: 'Live Jitsi room & intake',
+        label: 'See a Doctor',
+        description: 'Video call with a doctor',
         href: '/patient/consultation',
         icon: Video,
         agentId: 'nav.link.consultation',
       },
       {
-        label: 'AI Chat',
-        description: 'Multilingual symptom triage',
+        label: 'Health Chat',
+        description: 'Ask about your symptoms',
         href: '/patient/chat',
         icon: MessageSquare,
         agentId: 'nav.link.ai-chat',
       },
       {
-        label: 'Records & Rx',
-        description: 'EHR history & signed PDFs',
+        label: 'My Records',
+        description: 'Past visits and prescriptions',
         href: '/patient/records',
         icon: FileText,
         agentId: 'nav.link.records',
       },
       {
-        label: 'Find Pharmacy',
-        description: 'Nearby stores & stock',
+        label: 'My Profile',
+        description: 'Your details and allergies',
+        href: '/patient/profile',
+        icon: UserCheck,
+        agentId: 'nav.link.profile',
+      },
+      {
+        label: 'Find a Pharmacy',
+        description: 'Nearby shops and medicines',
         href: '/patient/pharmacies',
         icon: MapPin,
         agentId: 'nav.link.find-pharmacy',
@@ -81,18 +92,19 @@ const NAV_GROUPS = [
     label: 'Doctor',
     icon: Stethoscope,
     matchPrefix: '/doctor',
+    allowedRoles: ['doctor', 'admin'],
     agentId: 'nav.group.doctor',
     items: [
       {
-        label: 'Doctor Hub',
-        description: 'Live queue, AI scribe & Rx',
+        label: 'Waiting Patients',
+        description: 'Patient list, notes and prescriptions',
         href: '/doctor/queue',
         icon: Stethoscope,
         agentId: 'nav.link.doctor-hub',
       },
       {
         label: 'My Patients',
-        description: 'Longitudinal patient directory',
+        description: 'All your patients',
         href: '/doctor/patients',
         icon: UserCheck,
         agentId: 'nav.link.doctor-patients',
@@ -111,18 +123,19 @@ const NAV_GROUPS = [
     label: 'Pharmacy',
     icon: Building2,
     matchPrefix: '/pharmacy',
+    allowedRoles: ['pharmacist', 'admin'],
     agentId: 'nav.group.pharmacy',
     items: [
       {
-        label: 'Pharmacy Radar',
-        description: 'Regional surge alerts',
+        label: 'Health Alerts',
+        description: 'Illnesses spreading near you',
         href: '/pharmacy/alerts',
         icon: Building2,
         agentId: 'nav.link.pharmacy-alerts',
       },
       {
-        label: 'Inventory',
-        description: 'Shelf stock & deficit check',
+        label: 'Medicine Stock',
+        description: 'What is on your shelves',
         href: '/pharmacy/inventory',
         icon: Package,
         agentId: 'nav.link.inventory',
@@ -142,6 +155,10 @@ export default function Header() {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [openNavGroup, setOpenNavGroup] = useState(null);
   const [switchingRole, setSwitchingRole] = useState(null);
+  const [networkModalOpen, setNetworkModalOpen] = useState(false);
+  const [networkInfo, setNetworkInfo] = useState(null);
+  const [networkLoading, setNetworkLoading] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState('');
   const demoMenuRef = useRef(null);
   const profileMenuRef = useRef(null);
   const navMenuRef = useRef(null);
@@ -194,6 +211,7 @@ export default function Header() {
         setOpenNavGroup(null);
         setDemoMenuOpen(false);
         setProfileMenuOpen(false);
+        setNetworkModalOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -217,53 +235,96 @@ export default function Header() {
     }
   };
 
+  const openNetworkModal = async () => {
+    setOpenNavGroup(null);
+    setDemoMenuOpen(false);
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    setNetworkModalOpen(true);
+    setNetworkLoading(true);
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/api/network/info`);
+      if (res.ok) {
+        const data = await res.json();
+        setNetworkInfo(data);
+      }
+    } catch {
+      // Leave fallback client-derived values visible
+    } finally {
+      setNetworkLoading(false);
+    }
+  };
+
+  const handleCopyUrl = async (url) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setCopiedUrl(url);
+        setTimeout(() => setCopiedUrl(''), 1800);
+      }
+    } catch {
+      // Ignore clipboard failures on insecure contexts
+    }
+  };
+
   const isOverviewActive = pathname === '/';
+  const normalizedRole = String(user?.role || '').toLowerCase().trim();
+  const isGroupRestricted = (group) =>
+    Boolean(user && normalizedRole && Array.isArray(group.allowedRoles) && !group.allowedRoles.includes(normalizedRole));
+
+  const navBase = 'min-h-12 px-4 rounded-xl text-lg font-semibold whitespace-nowrap inline-flex items-center gap-2 border-2';
+  const navActive = 'bg-blue-50 text-blue-900 border-blue-700';
+  const navIdle = 'bg-white text-slate-900 border-transparent hover:bg-slate-100';
+  const secBtn = 'min-h-12 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 text-lg font-semibold inline-flex items-center gap-2 whitespace-nowrap';
 
   return (
-    <header className="sticky top-0 z-50 w-full bg-slate-950/95 backdrop-blur-md border-b border-slate-800">
-      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6">
-        <div className="flex items-center justify-between h-[72px] gap-4">
+    <>
+    <header className="sticky top-0 z-50 w-full bg-white border-b border-slate-200 shadow-sm">
+      <div className="max-w-[1800px] w-full mx-auto px-4 sm:px-6">
+        <div className="flex items-center justify-between min-h-[80px] gap-4 py-2">
           {/* Left: Brand + Grouped Desktop Navigation */}
           <div className="flex items-center gap-4 xl:gap-5 shrink-0">
             <Link href="/" className="flex items-center gap-3 shrink-0" aria-label="Smart Telehealth home">
-              <svg viewBox="0 0 32 32" className="w-9 h-9 shrink-0" aria-hidden="true">
-                <rect width="32" height="32" rx="8" className="fill-blue-600" />
+              <svg viewBox="0 0 32 32" className="w-10 h-10 shrink-0" aria-hidden="true">
+                <rect width="32" height="32" rx="8" className="fill-blue-700" />
                 <path d="M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z" fill="#fff" />
               </svg>
-              <span className="font-display font-semibold text-lg text-white tracking-tight whitespace-nowrap">
+              <span className="font-display font-bold text-xl text-slate-900 whitespace-nowrap hidden sm:inline">
                 Smart Telehealth
               </span>
             </Link>
 
-            <nav ref={navMenuRef} className="hidden xl:flex items-center gap-1.5 shrink-0" aria-label="Primary">
+            <nav ref={navMenuRef} className="hidden min-[1680px]:flex items-center gap-2 shrink-0" aria-label="Primary">
               <Link
                 href="/"
+                aria-current={isOverviewActive ? 'page' : undefined}
                 data-agent-id="nav.link.overview"
                 data-agent-action="navigate"
                 data-agent-risk="read"
                 data-agent-label="Navigate to Overview"
-                className={`flex items-center gap-2 px-2.5 xl:px-3.5 py-2 rounded-xl text-[13px] xl:text-sm font-medium whitespace-nowrap transition-colors ${
-                  isOverviewActive
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-900'
-                }`}
+                className={`${navBase} ${isOverviewActive ? navActive : navIdle}`}
               >
-                <Activity className="w-4 h-4 shrink-0" />
-                <span>Overview</span>
+                <Activity className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span>Home</span>
               </Link>
 
               {NAV_GROUPS.map((group) => {
                 const GroupIcon = group.icon;
-                const isGroupActive = pathname.startsWith(group.matchPrefix);
-                const isOpen = openNavGroup === group.id;
+                const restricted = isGroupRestricted(group);
+                const isGroupActive = !restricted && pathname.startsWith(group.matchPrefix);
+                const isOpen = !restricted && openNavGroup === group.id;
 
                 return (
                   <div key={group.id} className="relative">
                     <button
                       type="button"
+                      disabled={restricted}
+                      aria-disabled={restricted}
                       aria-expanded={isOpen}
                       aria-haspopup="menu"
+                      title={restricted ? `${group.label} tools are disabled for ${user?.role} accounts` : undefined}
                       onClick={() => {
+                        if (restricted) return;
                         setDemoMenuOpen(false);
                         setProfileMenuOpen(false);
                         setOpenNavGroup((prev) => (prev === group.id ? null : group.id));
@@ -272,32 +333,27 @@ export default function Header() {
                       data-agent-action="toggle-nav-group"
                       data-agent-risk="read"
                       data-agent-label={`Toggle ${group.label} Menu`}
-                      className={`flex items-center gap-2 px-2.5 xl:px-3.5 py-2 rounded-xl text-[13px] xl:text-sm font-medium whitespace-nowrap transition-colors ${
-                        isGroupActive || isOpen
-                          ? 'bg-slate-800 text-white'
-                          : 'text-slate-300 hover:text-white hover:bg-slate-900'
+                      className={`${navBase} ${
+                        restricted
+                          ? 'opacity-50 text-slate-600 border-transparent cursor-not-allowed'
+                          : isGroupActive || isOpen
+                          ? navActive
+                          : navIdle
                       }`}
                     >
-                      <GroupIcon className="w-4 h-4 shrink-0" />
+                      <GroupIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
                       <span>{group.label}</span>
-                      {isGroupActive && (
-                        <span className="w-2 h-2 rounded-full bg-blue-400 shrink-0" aria-hidden="true" />
-                      )}
                       <ChevronDown
-                        className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
-                          isOpen ? 'rotate-180 text-white' : 'text-slate-500'
-                        }`}
+                        className={`w-5 h-5 shrink-0 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
                       />
                     </button>
 
                     {isOpen && (
                       <div
                         role="menu"
-                        className="absolute left-0 top-12 w-72 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 z-50"
+                        className="absolute left-0 top-full mt-2 w-80 bg-white border border-slate-300 rounded-2xl shadow-xl p-2 z-50 space-y-1"
                       >
-                        <div className="px-3 py-1.5 text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                          {group.label}
-                        </div>
                         {group.items.map((item) => {
                           const ItemIcon = item.icon;
                           const isItemActive = pathname.startsWith(item.href);
@@ -306,25 +362,25 @@ export default function Header() {
                               key={item.href}
                               href={item.href}
                               role="menuitem"
+                              aria-current={isItemActive ? 'page' : undefined}
                               onClick={() => setOpenNavGroup(null)}
                               data-agent-id={item.agentId}
                               data-agent-action="navigate"
                               data-agent-risk="read"
                               data-agent-label={`Navigate to ${item.label}`}
-                              className={`flex items-start gap-3 px-3 py-2.5 rounded-lg transition-colors ${
+                              className={`flex items-start gap-3 px-3 py-3 min-h-12 rounded-xl border-2 ${
                                 isItemActive
-                                  ? 'bg-blue-600/15 text-white border border-blue-500/30'
-                                  : 'text-slate-200 hover:bg-slate-800 hover:text-white border border-transparent'
+                                  ? 'bg-blue-50 text-blue-900 border-blue-700'
+                                  : 'text-slate-900 hover:bg-slate-100 border-transparent'
                               }`}
                             >
                               <ItemIcon
-                                className={`w-4 h-4 mt-0.5 shrink-0 ${
-                                  isItemActive ? 'text-blue-400' : 'text-slate-400'
-                                }`}
+                                className={`w-6 h-6 mt-0.5 shrink-0 ${isItemActive ? 'text-blue-800' : 'text-slate-700'}`}
+                                aria-hidden="true"
                               />
                               <div className="min-w-0">
-                                <div className="text-sm font-semibold leading-tight">{item.label}</div>
-                                <div className="text-xs text-slate-400 leading-snug mt-0.5">
+                                <div className="text-lg font-semibold leading-tight">{item.label}</div>
+                                <div className="text-base text-slate-700 leading-snug mt-0.5">
                                   {item.description}
                                 </div>
                               </div>
@@ -339,8 +395,8 @@ export default function Header() {
             </nav>
           </div>
 
-          {/* Right: Copilot, Tiny API Indicator, Profile Dropdown, Mobile Toggle */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Right: Assistant, connection status, account, mobile toggle */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={toggleCopilot}
@@ -348,32 +404,37 @@ export default function Header() {
               data-agent-action="toggle-copilot"
               data-agent-risk="read"
               data-agent-label="Toggle AI Copilot Drawer"
-              className={`px-3 xl:px-3.5 py-2 rounded-xl border text-[13px] xl:text-sm font-semibold inline-flex items-center gap-2 transition whitespace-nowrap ${
+              aria-pressed={copilotOpen}
+              className={`min-h-12 px-4 rounded-xl border-2 text-lg font-semibold inline-flex items-center gap-2 whitespace-nowrap ${
                 copilotOpen
-                  ? 'bg-blue-600 border-blue-500 text-white shadow-sm shadow-blue-600/30'
-                  : 'bg-slate-900 hover:bg-slate-800 border-blue-500/35 text-blue-300 hover:text-white'
+                  ? 'bg-blue-700 border-blue-700 text-white'
+                  : 'bg-white hover:bg-blue-50 border-blue-700 text-blue-900'
               }`}
-              title="Open AI Copilot"
+              title="Open the Health Assistant"
             >
-              <Sparkles className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">AI Copilot</span>
+              <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Ask Assistant</span>
             </button>
 
-            {/* Tiny Backend API Connection Pill */}
-            <div
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-xs text-slate-300 whitespace-nowrap"
-              title={online ? `Backend API Connected (${latencyMs ?? '—'}ms)` : 'Backend API Offline'}
-              aria-label={online ? `Backend API Connected ${latencyMs ?? ''}ms` : 'Backend API Offline'}
+            {/* Connection status + device-sharing trigger */}
+            <button
+              type="button"
+              onClick={openNetworkModal}
+              data-agent-id="nav.btn.network-connect"
+              data-agent-action="open-network-connect"
+              data-agent-risk="read"
+              data-agent-label="API Status and Connect Network Devices"
+              className={`${online ? 'hidden' : 'hidden sm:inline-flex'} min-h-12 items-center gap-2 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-base font-semibold text-slate-900 whitespace-nowrap`}
+              title={online ? 'Connected. Press to share this app with other devices.' : 'Offline. Press for help.'}
+              aria-label={online ? 'Connected. Share with other devices' : 'Offline. Share with other devices'}
             >
               <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                  online ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
-                }`}
+                className={`w-3 h-3 rounded-full shrink-0 ${online ? 'bg-emerald-600' : 'bg-red-700'}`}
+                aria-hidden="true"
               />
-              <span className="font-mono text-[11px] text-slate-300">
-                {online ? (latencyMs !== null ? `${latencyMs}ms` : 'API') : 'Offline'}
-              </span>
-            </div>
+              <span>{online ? 'Connected' : 'Offline'}</span>
+              <Wifi className="w-5 h-5 text-slate-700" aria-hidden="true" />
+            </button>
 
             {user ? (
               <div className="hidden md:block relative shrink-0" ref={profileMenuRef}>
@@ -389,35 +450,48 @@ export default function Header() {
                   data-agent-action="open-profile-menu"
                   data-agent-risk="read"
                   data-agent-label="Open Profile Menu"
-                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[13px] xl:text-sm transition whitespace-nowrap"
+                  className={secBtn}
                 >
-                  <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-slate-100 font-medium max-w-[145px] truncate">
-                    {user.name}
-                  </span>
+                  <UserCheck className="w-5 h-5 text-blue-800 shrink-0" aria-hidden="true" />
+                  <span className="max-w-[140px] truncate">{user.name}</span>
                   <ChevronDown
-                    className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
-                      profileMenuOpen ? 'rotate-180 text-white' : ''
-                    }`}
+                    className={`w-5 h-5 transition-transform duration-150 ${profileMenuOpen ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
                   />
                 </button>
 
                 {profileMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 top-12 w-60 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 z-50"
+                    className="absolute right-0 top-full mt-2 w-72 bg-white border border-slate-300 rounded-2xl shadow-xl p-2 z-50"
                   >
-                    <div className="px-3 py-2 border-b border-slate-800 mb-1.5">
-                      <div className="text-sm font-semibold text-white truncate">{user.name}</div>
+                    <div className="px-3 py-2 border-b border-slate-200 mb-2">
+                      <div className="text-lg font-semibold text-slate-900 truncate">{user.name}</div>
                       {(user.email || user.phone) && (
-                        <div className="text-xs text-slate-400 truncate mt-0.5">
+                        <div className="text-base text-slate-700 truncate mt-0.5">
                           {user.email || user.phone}
                         </div>
                       )}
-                      <div className="mt-2 inline-flex items-center px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/25 text-[11px] font-semibold uppercase">
+                      <div className="mt-2 inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 text-base font-semibold capitalize">
                         {user.role}
                       </div>
                     </div>
+
+                    {normalizedRole === 'patient' && (
+                      <Link
+                        href="/patient/profile"
+                        role="menuitem"
+                        onClick={() => setProfileMenuOpen(false)}
+                        data-agent-id="auth.link.profile"
+                        data-agent-action="navigate"
+                        data-agent-risk="read"
+                        data-agent-label="Open Profile & Allergies"
+                        className="w-full min-h-12 text-left px-3 py-2 rounded-xl text-lg font-semibold text-slate-900 hover:bg-slate-100 flex items-center gap-3 mb-1"
+                      >
+                        <UserCheck className="w-6 h-6 text-blue-800 shrink-0" aria-hidden="true" />
+                        <span>My Profile</span>
+                      </Link>
+                    )}
 
                     <button
                       type="button"
@@ -430,18 +504,19 @@ export default function Header() {
                       data-agent-action="logout"
                       data-agent-risk="write"
                       data-agent-label="Sign Out"
-                      className="w-full text-left px-3 py-2 rounded-lg text-sm font-medium text-rose-300 hover:text-rose-200 hover:bg-rose-500/10 flex items-center gap-2.5 transition"
+                      className="w-full min-h-12 text-left px-3 py-2 rounded-xl text-lg font-semibold text-red-800 hover:bg-red-50 flex items-center gap-3"
                     >
-                      <LogOut className="w-4 h-4 shrink-0" />
-                      <span>Sign Out</span>
+                      <LogOut className="w-6 h-6 shrink-0" aria-hidden="true" />
+                      <span>Sign out</span>
                     </button>
                   </div>
                 )}
               </div>
             ) : (
-              <div className="hidden md:flex items-center gap-2 relative shrink-0" ref={demoMenuRef}>
+              <div className="hidden items-center gap-2 relative shrink-0" ref={demoMenuRef}>
                 <button
                   type="button"
+                  aria-expanded={demoMenuOpen}
                   onClick={() => {
                     setOpenNavGroup(null);
                     setDemoMenuOpen((prev) => !prev);
@@ -450,15 +525,15 @@ export default function Header() {
                   data-agent-action="open-demo-menu"
                   data-agent-risk="read"
                   data-agent-label="Open Demo Persona Menu"
-                  className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 hover:text-white text-[13px] xl:text-sm font-medium inline-flex items-center gap-1.5 transition whitespace-nowrap"
+                  className={secBtn}
                 >
-                  <span>Demo Persona</span>
-                  <ChevronDown className="w-4 h-4" />
+                  <span>Try a demo account</span>
+                  <ChevronDown className={`w-5 h-5 ${demoMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
                 {demoMenuOpen && (
-                  <div className="absolute right-0 top-12 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 z-50">
-                    <div className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                      1-Click Demo Login
+                  <div className="absolute right-0 top-full mt-2 w-80 bg-white border border-slate-300 rounded-2xl shadow-xl p-2 z-50 space-y-1">
+                    <div className="px-3 py-1 text-base text-slate-700 font-semibold">
+                      Sign in with a sample account
                     </div>
                     {DEMO_PERSONAS.map((persona) => (
                       <button
@@ -471,10 +546,10 @@ export default function Header() {
                         data-agent-action="demo-login"
                         data-agent-risk="write"
                         data-agent-label={`Demo Sign In ${persona.badge}`}
-                        className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-200 hover:bg-slate-800 flex items-center justify-between transition disabled:opacity-50"
+                        className="w-full min-h-12 text-left px-3 py-2 rounded-xl text-lg font-semibold text-slate-900 hover:bg-slate-100 flex items-center justify-between gap-2 disabled:opacity-60"
                       >
                         <span>{switchingRole === persona.role ? 'Signing in...' : persona.label}</span>
-                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300">
+                        <span className="text-base px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200">
                           {persona.badge}
                         </span>
                       </button>
@@ -487,10 +562,10 @@ export default function Header() {
                   data-agent-action="navigate"
                   data-agent-risk="read"
                   data-agent-label="Navigate to Sign In"
-                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[13px] xl:text-sm font-semibold inline-flex items-center gap-2 transition whitespace-nowrap"
+                  className="min-h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-semibold inline-flex items-center gap-2 whitespace-nowrap"
                 >
-                  <LogIn className="w-4 h-4" />
-                  <span>Sign In</span>
+                  <LogIn className="w-5 h-5" aria-hidden="true" />
+                  <span>Sign in</span>
                 </Link>
               </div>
             )}
@@ -499,71 +574,88 @@ export default function Header() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
-              className="xl:hidden p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white transition"
+              className="min-[1680px]:hidden min-h-12 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 text-lg font-semibold inline-flex items-center gap-2"
               aria-label="Toggle Navigation"
+              aria-expanded={mobileMenuOpen}
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {mobileMenuOpen ? <X className="w-6 h-6" aria-hidden="true" /> : <Menu className="w-6 h-6" aria-hidden="true" />}
+              <span>{mobileMenuOpen ? 'Close' : 'Menu'}</span>
             </button>
           </div>
         </div>
 
         {/* Mobile / Tablet Grouped Navigation Menu */}
         {mobileMenuOpen && (
-          <div className="xl:hidden py-3 border-t border-slate-800/80 space-y-3">
+          <div className="min-[1680px]:hidden py-4 border-t border-slate-200 space-y-4 max-h-[calc(100vh-88px)] overflow-y-auto">
             <Link
               href="/"
               onClick={() => setMobileMenuOpen(false)}
+              aria-current={isOverviewActive ? 'page' : undefined}
               data-agent-id="nav.link.overview"
               data-agent-action="navigate"
               data-agent-risk="read"
               data-agent-label="Navigate to Overview"
-              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                isOverviewActive
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+              className={`flex items-center gap-3 px-4 min-h-14 rounded-xl text-xl font-semibold border-2 ${
+                isOverviewActive ? navActive : 'bg-white text-slate-900 border-slate-200 hover:bg-slate-100'
               }`}
             >
-              <Activity className="w-4 h-4 shrink-0" />
-              <span>Overview</span>
+              <Activity className="w-6 h-6 shrink-0" aria-hidden="true" />
+              <span>Home</span>
             </Link>
 
-            {NAV_GROUPS.map((group) => (
-              <div key={group.id} className="space-y-1">
-                <div className="px-3 text-[11px] uppercase tracking-wider font-semibold text-slate-500">
-                  {group.label}
+            {NAV_GROUPS.map((group) => {
+              const restricted = isGroupRestricted(group);
+              return (
+                <div key={group.id} className="space-y-2">
+                  <div className="px-1 text-lg font-bold text-slate-900">
+                    {group.label}{restricted ? ` (not for ${user?.role} accounts)` : ''}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = !restricted && pathname.startsWith(item.href);
+                    if (restricted) {
+                      return (
+                        <div
+                          key={item.href}
+                          aria-disabled="true"
+                          className="flex items-center gap-3 px-4 min-h-14 rounded-xl text-xl font-semibold text-slate-600 bg-slate-100 opacity-70 cursor-not-allowed select-none"
+                        >
+                          <Icon className="w-6 h-6 shrink-0" aria-hidden="true" />
+                          <span>{item.label}</span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setMobileMenuOpen(false)}
+                        aria-current={isActive ? 'page' : undefined}
+                        data-agent-id={item.agentId}
+                        data-agent-action="navigate"
+                        data-agent-risk="read"
+                        data-agent-label={`Navigate to ${item.label}`}
+                        className={`flex items-center gap-3 px-4 min-h-14 rounded-xl text-xl font-semibold border-2 ${
+                          isActive
+                            ? navActive
+                            : 'bg-white text-slate-900 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-6 h-6 shrink-0" aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </Link>
+                    );
+                  })}
                 </div>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = pathname.startsWith(item.href);
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setMobileMenuOpen(false)}
-                      data-agent-id={item.agentId}
-                      data-agent-action="navigate"
-                      data-agent-risk="read"
-                      data-agent-label={`Navigate to ${item.label}`}
-                      className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                        isActive
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span>{item.label}</span>
-                    </Link>
-                  );
-                })}
-              </div>
-            ))}
+              );
+            })}
 
-            <div className="pt-2 mt-2 border-t border-slate-800/80 space-y-2 px-1">
+            <div className="pt-4 border-t border-slate-200 space-y-3">
               {user ? (
-                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-900 border border-slate-800">
-                  <div className="text-sm">
-                    <span className="text-white font-semibold">{user.name}</span>
-                    <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-lg">
+                    <span className="text-slate-900 font-semibold">{user.name}</span>
+                    <span className="ml-2 text-base px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 capitalize">
                       {user.role}
                     </span>
                   </div>
@@ -573,10 +665,10 @@ export default function Header() {
                       logout();
                       setMobileMenuOpen(false);
                     }}
-                    className="text-sm text-rose-400 hover:text-rose-300 font-medium inline-flex items-center gap-1.5"
+                    className="min-h-12 px-5 rounded-xl bg-white border border-red-300 text-red-800 hover:bg-red-50 text-lg font-semibold inline-flex items-center gap-2"
                   >
-                    <LogOut className="w-4 h-4" />
-                    Sign Out
+                    <LogOut className="w-5 h-5" aria-hidden="true" />
+                    Sign out
                   </button>
                 </div>
               ) : (
@@ -584,12 +676,13 @@ export default function Header() {
                   <Link
                     href="/login"
                     onClick={() => setMobileMenuOpen(false)}
-                    className="w-full px-3 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2"
+                    className="w-full min-h-14 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xl font-semibold flex items-center justify-center gap-2"
                   >
-                    <LogIn className="w-4 h-4" />
-                    Sign In / Register
+                    <LogIn className="w-6 h-6" aria-hidden="true" />
+                    Sign in or create account
                   </Link>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="text-lg font-bold text-slate-900 pt-1">Try a demo account</div>
+                  <div className="grid grid-cols-1 gap-2">
                     {DEMO_PERSONAS.map((persona) => (
                       <button
                         key={persona.role}
@@ -600,18 +693,145 @@ export default function Header() {
                         data-agent-action="demo-login"
                         data-agent-risk="write"
                         data-agent-label={`Demo Sign In ${persona.badge}`}
-                        className="px-2 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 hover:text-white"
+                        className="min-h-14 px-4 rounded-xl bg-white border border-slate-300 text-xl font-semibold text-slate-900 hover:bg-slate-100 text-left"
                       >
-                        Demo {persona.badge}
+                        {persona.label}
                       </button>
                     ))}
                   </div>
                 </>
               )}
+
+              <button
+                type="button"
+                onClick={openNetworkModal}
+                className="w-full min-h-14 px-5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-lg font-semibold text-slate-900 flex items-center justify-center gap-2"
+              >
+                <Wifi className="w-5 h-5 text-slate-700" aria-hidden="true" />
+                <span>Share with other devices ({online ? 'Connected' : 'Offline'})</span>
+              </button>
             </div>
           </div>
         )}
       </div>
     </header>
+
+    {networkModalOpen && (
+      <div
+        className="fixed inset-0 z-[80] bg-slate-900/50 flex items-center justify-center p-4"
+        onClick={() => setNetworkModalOpen(false)}
+      >
+        <div
+          role="dialog"
+          aria-label="Connect other devices"
+          className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-300 shadow-2xl p-5 space-y-4 text-slate-900"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 shrink-0 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-700">
+                <Wifi className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">Use this app on other devices</h2>
+                <p className="text-base text-slate-700">
+                  Type or copy one of these web addresses on a phone or tablet that uses the same Wi-Fi.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNetworkModalOpen(false)}
+              className="min-h-12 px-4 rounded-xl bg-white border border-slate-300 text-slate-900 hover:bg-slate-100 text-lg font-semibold inline-flex items-center gap-2 shrink-0"
+              aria-label="Close network showcase dialog"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+              Close
+            </button>
+          </div>
+
+          {networkLoading && !networkInfo ? (
+            <div className="py-6 text-center text-lg text-slate-700">Looking for devices...</div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-2">
+                {[
+                  {
+                    label: 'Main address (works on all devices)',
+                    url: networkInfo?.urls?.frontend || (typeof window !== 'undefined' ? window.location.origin : ''),
+                  },
+                  ...(networkInfo?.urls?.mdnsFrontend
+                    ? [{ label: 'Name-based address (.local)', url: networkInfo.urls.mdnsFrontend }]
+                    : []),
+                ].map((entry) => (
+                  <div
+                    key={entry.label}
+                    className="flex items-center justify-between gap-3 px-3 py-3 rounded-xl bg-slate-50 border border-slate-200"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-base font-semibold text-slate-900">{entry.label}</div>
+                      <div className="text-base text-blue-900 break-all">{entry.url}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyUrl(entry.url)}
+                      className="min-h-12 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-lg font-semibold text-slate-900 inline-flex items-center gap-2 shrink-0"
+                    >
+                      {copiedUrl === entry.url ? <Check className="w-5 h-5 text-emerald-700" aria-hidden="true" /> : <Copy className="w-5 h-5" aria-hidden="true" />}
+                      <span>{copiedUrl === entry.url ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {networkInfo?.showcaseLinks && (
+                <div>
+                  <div className="text-lg font-bold text-slate-900 mb-2">
+                    Quick links
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    {[
+                      { name: 'Patient: See a doctor', href: networkInfo.showcaseLinks.patientConsultation },
+                      { name: 'Doctor: Waiting patients', href: networkInfo.showcaseLinks.doctorQueue },
+                      { name: 'Pharmacy: Health alerts', href: networkInfo.showcaseLinks.pharmacyAlerts },
+                      { name: 'Sign in or switch user', href: networkInfo.showcaseLinks.login },
+                    ].map((roleLink) => (
+                      <div
+                        key={roleLink.name}
+                        className="flex items-center justify-between gap-2 px-3 py-3 rounded-xl bg-slate-50 border border-slate-200"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-lg font-semibold text-slate-900">{roleLink.name}</div>
+                          <div className="text-base text-slate-700 break-all">{roleLink.href}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyUrl(roleLink.href)}
+                          className="min-h-12 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-lg font-semibold text-slate-900 inline-flex items-center gap-2 shrink-0"
+                          title={`Copy ${roleLink.name} URL`}
+                        >
+                          {copiedUrl === roleLink.href ? <Check className="w-5 h-5 text-emerald-700" aria-hidden="true" /> : <Copy className="w-5 h-5" aria-hidden="true" />}
+                          <span>{copiedUrl === roleLink.href ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-base text-amber-900 space-y-1">
+                <p>
+                  Tip: the microphone and location may only work on a secure page. If they do not, type your pincode instead.
+                </p>
+                <p className="text-slate-800">
+                  Server: <span className="break-all">{BACKEND_BASE_URL}</span>
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    )}
+    </>
   );
 }

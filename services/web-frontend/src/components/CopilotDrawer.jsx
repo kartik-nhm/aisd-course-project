@@ -22,59 +22,59 @@ import { useAuth } from '@/lib/auth-context';
 
 const ROLE_STARTERS = {
   patient: [
-    'Prefill my symptoms: 3 days fever and headache in pincode 560001',
+    'Fill in my symptoms: fever and headache for 3 days',
     'Help me choose an available doctor for a consultation',
-    'Load my longitudinal EHR records',
+    'Show my health records',
   ],
   doctor: [
-    'Select the next waiting patient in the consultation queue',
-    'Draft Paracetamol 650mg TDS and Cetirizine 10mg OD in Rx Composer',
-    'Check allergy safety and guide me to sign the prescription',
+    'Open the next waiting patient',
+    'Write a prescription for Paracetamol 650mg and Cetirizine 10mg',
+    'Check for allergies and help me sign the prescription',
   ],
   pharmacist: [
-    'Filter regional outbreak alerts for pincode 560001',
-    'Prefill restock modal for Paracetamol 650mg (+50 units)',
-    'Summarize active surge stock deficits for my store',
+    'Show health alerts for pincode 560001',
+    'Add 50 more Paracetamol 650mg to my stock',
+    'Which medicines am I running low on?',
   ],
   guest: [
-    'Show what clinical or pharmacy tools are available on this page',
-    'Help me navigate to AI Triage Chat or Consultation Studio',
-    'Explain how clinical signing safety boundaries work',
+    'What can you help me with on this page?',
+    'Take me to the health chat or video visit',
+    'How do you keep prescriptions safe?',
   ],
 };
 
 function getRiskBadgeStyle(risk) {
   if (risk === 'clinical-sign') {
-    return 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+    return 'bg-red-50 text-red-900 border-red-300';
   }
   if (risk === 'write') {
-    return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+    return 'bg-amber-50 text-amber-900 border-amber-300';
   }
-  return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35';
+  return 'bg-slate-100 text-slate-800 border-slate-300';
 }
 
 function ToolCallPill({ tc }) {
   const statusStyles = {
-    running: 'bg-blue-500/15 border-blue-500/30 text-blue-300',
-    completed: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300',
-    awaiting_confirmation: 'bg-amber-500/15 border-amber-500/30 text-amber-300',
-    blocked: 'bg-rose-500/15 border-rose-500/35 text-rose-300',
-    error: 'bg-rose-500/15 border-rose-500/30 text-rose-300',
+    running: 'bg-blue-50 border-blue-200 text-blue-900',
+    completed: 'bg-emerald-50 border-emerald-300 text-emerald-900',
+    awaiting_confirmation: 'bg-amber-50 border-amber-300 text-amber-900',
+    blocked: 'bg-red-50 border-red-300 text-red-900',
+    error: 'bg-red-50 border-red-300 text-red-900',
   };
   const cls = statusStyles[tc.status] || statusStyles.running;
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-mono ${cls}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm ${cls}`}
     >
-      {tc.status === 'running' && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
-      {tc.status === 'completed' && <CheckCircle2 className="w-3 h-3 shrink-0" />}
-      {tc.status === 'awaiting_confirmation' && <ShieldAlert className="w-3 h-3 shrink-0" />}
+      {tc.status === 'running' && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+      {tc.status === 'completed' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+      {tc.status === 'awaiting_confirmation' && <ShieldAlert className="w-4 h-4 shrink-0" />}
       {(tc.status === 'blocked' || tc.status === 'error') && (
-        <AlertTriangle className="w-3 h-3 shrink-0" />
+        <AlertTriangle className="w-4 h-4 shrink-0" />
       )}
       <span className="truncate max-w-[180px]">{tc.name}</span>
-      <span className="opacity-75 text-[10px]">· {tc.status}</span>
+      <span className="text-sm">· {tc.status}</span>
     </span>
   );
 }
@@ -149,10 +149,10 @@ export default function CopilotDrawer() {
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
-      {/* Subtle Backdrop */}
+      {/* Backdrop */}
       <div
         onClick={closeDrawer}
-        className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px] transition-opacity"
+        className="fixed inset-0 bg-slate-900/40"
         aria-hidden="true"
       />
 
@@ -160,95 +160,98 @@ export default function CopilotDrawer() {
       <aside
         role="dialog"
         aria-label="Smart Telehealth AI Copilot"
-        className="relative z-10 w-full max-w-md h-full bg-slate-950 border-l border-slate-800 shadow-2xl flex flex-col text-slate-100"
+        className="relative z-10 w-full max-w-lg h-full bg-white border-l border-slate-200 shadow-2xl flex flex-col text-slate-900"
       >
         {/* Header */}
-        <div className="px-4 py-3.5 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/35 flex items-center justify-center text-blue-400 shrink-0">
-              <Sparkles className="w-4 h-4" />
+        <div className="px-4 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-700 shrink-0">
+              <Sparkles className="w-6 h-6" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h2 className="text-sm font-bold text-white truncate">Clinical AI Copilot</h2>
-                <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/25">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-xl font-bold text-slate-900">Health Assistant</h2>
+                <span className="text-sm font-semibold capitalize px-2 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200">
                   {roleKey}
                 </span>
                 {webMcpAvailable && (
                   <span
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/25"
+                    className="text-sm px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-300"
                     title="Experimental navigator.modelContext detected"
                   >
                     WebMCP
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-slate-400 truncate font-mono">
-                {currentRoute} · {registeredTools.length} UI tools
+              <div className="text-sm text-slate-700 truncate">
+                {currentRoute} · {registeredTools.length} page actions
               </div>
             </div>
           </div>
+        </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowTools((prev) => !prev)}
-              className={`p-1.5 rounded-lg border text-xs transition ${
-                showTools
-                  ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-              }`}
-              title="Toggle Registered UI Tools"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={clearConversation}
-              className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition"
-              title="Clear Conversation"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={closeDrawer}
-              className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-white transition"
-              aria-label="Close AI Copilot"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+        <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTools((prev) => !prev)}
+            aria-expanded={showTools}
+            className={`min-h-12 px-4 rounded-xl border text-lg font-semibold inline-flex items-center gap-2 ${
+              showTools
+                ? 'bg-blue-50 border-blue-300 text-blue-900'
+                : 'bg-white border-slate-300 text-slate-900 hover:bg-slate-100'
+            }`}
+            title="Show what the assistant can do on this page"
+          >
+            <Wrench className="w-5 h-5" aria-hidden="true" />
+            What I can do
+          </button>
+          <button
+            type="button"
+            onClick={clearConversation}
+            className="min-h-12 px-4 rounded-xl bg-white border border-slate-300 text-slate-900 hover:bg-slate-100 text-lg font-semibold inline-flex items-center gap-2"
+            title="Clear Conversation"
+          >
+            <Trash2 className="w-5 h-5" aria-hidden="true" />
+            Clear chat
+          </button>
+          <button
+            type="button"
+            onClick={closeDrawer}
+            className="min-h-12 px-4 rounded-xl bg-white border border-slate-300 text-slate-900 hover:bg-slate-100 text-lg font-semibold inline-flex items-center gap-2 ml-auto"
+            aria-label="Close AI Copilot"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+            Close
+          </button>
         </div>
 
         {/* Registered Page Tools Inspector */}
         {showTools && (
-          <div className="px-4 py-3 border-b border-slate-800 bg-slate-900/60 space-y-2 max-h-48 overflow-y-auto">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-              <span className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                Grounded Page Tools ({registeredTools.length})
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 space-y-2 max-h-56 overflow-y-auto">
+            <div className="flex items-center justify-between text-base font-semibold text-slate-900">
+              <span className="flex items-center gap-2">
+                <Cpu className="w-5 h-5 text-blue-700" aria-hidden="true" />
+                Things I can do here ({registeredTools.length})
               </span>
-              <span className="text-[10px] text-slate-500 font-mono">CopilotToolRegistry</span>
             </div>
             {registeredTools.length === 0 ? (
-              <p className="text-[11px] text-slate-500">
-                No page-specific UI tools registered on {currentRoute}.
+              <p className="text-base text-slate-700">
+                Nothing special on this page yet. You can still ask me questions.
               </p>
             ) : (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {registeredTools.map((tool) => (
                   <div
                     key={tool.name}
-                    className="p-2 rounded-xl bg-slate-950 border border-slate-800 flex items-start justify-between gap-2 text-xs"
+                    className="p-3 rounded-xl bg-white border border-slate-200 flex items-start justify-between gap-2"
                   >
                     <div className="min-w-0">
-                      <div className="font-mono text-[11px] text-white truncate">{tool.name}</div>
-                      <div className="text-[10px] text-slate-400 truncate">{tool.description}</div>
+                      <div className="text-base font-semibold text-slate-900 truncate">{tool.name}</div>
+                      <div className="text-sm text-slate-700 truncate">{tool.description}</div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
                       <span
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${getRiskBadgeStyle(
+                        className={`text-sm px-2 py-0.5 rounded border ${getRiskBadgeStyle(
                           tool.risk
                         )}`}
                       >
@@ -266,10 +269,11 @@ export default function CopilotDrawer() {
                               4500
                             )
                           }
-                          className="p-1 rounded bg-slate-900 hover:bg-slate-800 text-cyan-400 border border-slate-800"
+                          className="min-h-12 px-3 rounded-lg bg-white hover:bg-slate-100 text-blue-800 border border-slate-300 text-base font-semibold inline-flex items-center gap-1.5"
                           title="Spotlight UI Element"
                         >
-                          <Crosshair className="w-3 h-3" />
+                          <Crosshair className="w-5 h-5" aria-hidden="true" />
+                          Show me
                         </button>
                       )}
                     </div>
@@ -280,11 +284,11 @@ export default function CopilotDrawer() {
           </div>
         )}
 
-        {/* Privacy / Human-in-the-Loop Notice */}
-        <div className="px-4 py-2 bg-slate-900/40 border-b border-slate-800/80 flex items-center gap-2 text-[11px] text-slate-400">
-          <Info className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-          <span className="truncate">
-            Writes require confirmation · Clinical signing always requires direct click.
+        {/* Safety notice */}
+        <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-300 flex items-start gap-2 text-base text-emerald-900">
+          <Info className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            I always ask before making changes. Only you can sign a prescription.
           </span>
         </div>
 
@@ -292,27 +296,27 @@ export default function CopilotDrawer() {
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {messages.length === 0 && (
             <div className="space-y-4 pt-2">
-              <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>Grounded Workflow Assistant</span>
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                  <ShieldCheck className="w-6 h-6 text-emerald-700" aria-hidden="true" />
+                  <span>Hello! I am here to help.</span>
                 </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Ask me to inspect records, prefill forms, filter regional alerts, or draft Rx items. Every state-changing write asks for your confirmation first.
+                <p className="text-base text-slate-700">
+                  I can find your records, fill in forms, show health alerts, and help write prescriptions. I will ask you before I change anything.
                 </p>
               </div>
 
               <div className="space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Quick {roleKey} starters
+                <div className="text-base font-semibold text-slate-900">
+                  Tap a question to start
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {starters.map((prompt, idx) => (
                     <button
                       key={idx}
                       type="button"
                       onClick={() => handleStarter(prompt)}
-                      className="w-full text-left px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 hover:border-blue-500/40 text-xs text-slate-200 transition"
+                      className="w-full text-left min-h-12 px-4 py-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-lg text-slate-900"
                     >
                       {prompt}
                     </button>
@@ -330,16 +334,16 @@ export default function CopilotDrawer() {
                 className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                  className={`max-w-[92%] rounded-2xl px-4 py-3 text-lg ${
                     isUser
-                      ? 'bg-blue-600 text-white rounded-tr-sm shadow-sm shadow-blue-600/20'
+                      ? 'bg-blue-700 text-white rounded-tr-sm'
                       : msg.error
-                      ? 'bg-rose-500/10 border border-rose-500/30 text-rose-200 rounded-tl-sm'
-                      : 'bg-slate-900 border border-slate-800 text-slate-200 rounded-tl-sm'
+                      ? 'bg-red-50 border border-red-300 text-red-900 rounded-tl-sm'
+                      : 'bg-slate-100 border border-slate-200 text-slate-900 rounded-tl-sm'
                   }`}
                 >
                   {msg.toolCalls && msg.toolCalls.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mb-2">
+                    <div className="flex flex-wrap gap-2 mb-2">
                       {msg.toolCalls.map((tc) => (
                         <ToolCallPill key={tc.id} tc={tc} />
                       ))}
@@ -349,14 +353,14 @@ export default function CopilotDrawer() {
                   <div className="whitespace-pre-wrap break-words">
                     {msg.content ||
                       (msg.streaming ? (
-                        <span className="inline-flex items-center gap-1.5 text-slate-400">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                          Thinking &amp; checking tools...
+                        <span className="inline-flex items-center gap-2 text-slate-700">
+                          <Loader2 className="w-5 h-5 animate-spin text-blue-700" aria-hidden="true" />
+                          Thinking...
                         </span>
                       ) : null)}
                   </div>
                 </div>
-                <span className="mt-1 text-[10px] font-mono text-slate-500 px-1">
+                <span className="mt-1 text-sm text-slate-700 px-1">
                   {msg.timestamp}
                 </span>
               </div>
@@ -371,32 +375,33 @@ export default function CopilotDrawer() {
           <div
             role="alertdialog"
             aria-label="Human Confirmation Required"
-            className={`mx-4 mb-3 p-4 rounded-2xl border shadow-xl space-y-3 ${
+            className={`mx-4 mb-3 p-4 rounded-2xl border-2 space-y-3 ${
               pendingAction.risk === 'clinical-sign'
-                ? 'bg-rose-950/70 border-rose-500/50'
-                : 'bg-slate-900 border-amber-500/50'
+                ? 'bg-red-50 border-red-300'
+                : 'bg-amber-50 border-amber-300'
             }`}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <ShieldAlert
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${
-                    pendingAction.risk === 'clinical-sign' ? 'text-rose-400' : 'text-amber-400'
+                  className={`w-6 h-6 shrink-0 mt-0.5 ${
+                    pendingAction.risk === 'clinical-sign' ? 'text-red-700' : 'text-amber-800'
                   }`}
+                  aria-hidden="true"
                 />
                 <div>
-                  <div className="text-xs font-bold text-white">
+                  <div className="text-lg font-bold text-slate-900">
                     {pendingAction.risk === 'clinical-sign'
-                      ? 'Clinical Signing Safety Boundary'
-                      : 'Human Confirmation Required'}
+                      ? 'Only you can sign this'
+                      : 'Please confirm'}
                   </div>
-                  <div className="text-[11px] font-mono text-slate-300 mt-0.5">
+                  <div className="text-base text-slate-800 mt-0.5">
                     {pendingAction.action || pendingAction.toolName}
                   </div>
                 </div>
               </div>
               <span
-                className={`text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded border shrink-0 ${getRiskBadgeStyle(
+                className={`text-sm font-bold px-2 py-0.5 rounded border shrink-0 ${getRiskBadgeStyle(
                   pendingAction.risk
                 )}`}
               >
@@ -405,57 +410,57 @@ export default function CopilotDrawer() {
             </div>
 
             {pendingAction.description && (
-              <p className="text-xs text-slate-300 leading-relaxed">
+              <p className="text-base text-slate-800">
                 {pendingAction.description}
               </p>
             )}
 
             {pendingAction.params && Object.keys(pendingAction.params).length > 0 && (
-              <pre className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-28">
+              <pre className="p-3 rounded-xl bg-white border border-slate-300 text-sm text-slate-800 overflow-x-auto max-h-28">
                 {JSON.stringify(pendingAction.params, null, 2)}
               </pre>
             )}
 
             {pendingAction.risk === 'clinical-sign' ? (
-              <div className="space-y-2">
-                <p className="text-[11px] text-rose-200 leading-relaxed">
-                  AI Copilot never auto-signs prescriptions. Please review the medications, allergy checks, and Schedule X status, then click{' '}
-                  <strong>&quot;Sign &amp; Issue Prescription (PDF)&quot;</strong> directly.
+              <div className="space-y-3">
+                <p className="text-base text-red-900">
+                  The assistant never signs prescriptions for you. Please check the medicines and allergy results, then press{' '}
+                  <strong>&quot;Sign &amp; Issue Prescription (PDF)&quot;</strong> yourself.
                 </p>
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={cancelPendingAction}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition"
+                    className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900"
                   >
                     Dismiss
                   </button>
                   <button
                     type="button"
                     onClick={confirmPendingAction}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                    className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-red-700 hover:bg-red-800 text-white inline-flex items-center gap-2"
                   >
-                    <Crosshair className="w-3.5 h-3.5" />
-                    Spotlight Sign Button
+                    <Crosshair className="w-5 h-5" aria-hidden="true" />
+                    Show me the Sign button
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={cancelPendingAction}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition"
+                  className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={confirmPendingAction}
-                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                  className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white inline-flex items-center gap-2"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Confirm &amp; Execute
+                  <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
+                  Yes, do it
                 </button>
               </div>
             )}
@@ -463,35 +468,40 @@ export default function CopilotDrawer() {
         )}
 
         {/* Composer */}
-        <div className="p-3.5 border-t border-slate-800 bg-slate-900/80">
+        <div className="p-4 border-t border-slate-200 bg-slate-50">
           <form onSubmit={handleSubmit} className="flex items-center gap-2">
+            <label htmlFor="copilot-input" className="sr-only">
+              Type your question
+            </label>
             <input
+              id="copilot-input"
               ref={inputRef}
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={isStreaming}
-              placeholder="Ask AI Copilot or trigger a page workflow…"
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-60 transition"
+              placeholder="Type your question here"
+              className="flex-1 min-w-0 min-h-12 bg-white border-2 border-slate-300 rounded-xl px-4 py-2 text-lg text-slate-900 placeholder-slate-600 focus:outline-none focus:border-blue-700 disabled:opacity-60"
             />
             {isStreaming ? (
               <button
                 type="button"
                 onClick={stopStreaming}
-                className="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition"
+                className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-red-700 hover:bg-red-800 text-white inline-flex items-center gap-2 shrink-0"
                 title="Stop generating"
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
+                <Square className="w-5 h-5 fill-current" aria-hidden="true" />
                 <span>Stop</span>
               </button>
             ) : (
               <button
                 type="submit"
                 disabled={!input.trim()}
-                className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition shrink-0 shadow-sm shadow-blue-600/30"
+                className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white inline-flex items-center gap-2 shrink-0"
                 aria-label="Send Copilot Prompt"
               >
-                <Send className="w-4 h-4" />
+                <Send className="w-5 h-5" aria-hidden="true" />
+                <span>Send</span>
               </button>
             )}
           </form>

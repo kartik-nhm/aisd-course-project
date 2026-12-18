@@ -64,7 +64,7 @@ export default function LoginPage() {
       const data = await login(email.trim(), password, role || undefined);
       redirectAfterAuth(data?.user?.role || role);
     } catch (err) {
-      setError(err.message || 'Invalid credentials');
+      setError(err.message || 'Email or password is not correct. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -77,7 +77,7 @@ export default function LoginPage() {
       const data = await demoLogin(demoRole);
       redirectAfterAuth(data?.user?.role || demoRole);
     } catch (err) {
-      setError(err.message || 'Demo login failed');
+      setError(err.message || 'Could not sign in to the demo account. Please try again.');
     } finally {
       setDemoLoading(null);
     }
@@ -98,11 +98,11 @@ export default function LoginPage() {
         body: JSON.stringify({ email: otpEmail.trim() }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Failed to send OTP');
+      if (!res.ok) throw new Error(data?.error || 'Could not send the code. Please try again.');
       setOtpSent(true);
       setOtpStatus({
         type: 'success',
-        message: 'Verification code dispatched. Check your inbox (or API logs in local mode).',
+        message: 'We sent a code to your email. Please check your inbox.',
       });
     } catch (err) {
       setOtpStatus({ type: 'error', message: err.message });
@@ -115,7 +115,7 @@ export default function LoginPage() {
     e.preventDefault();
     setOtpStatus({ type: '', message: '' });
     if (!otpEmail.trim() || !otpCode.trim()) {
-      setOtpStatus({ type: 'error', message: 'Email and 6-digit OTP code are required.' });
+      setOtpStatus({ type: 'error', message: 'Please enter your email and the 6-digit code.' });
       return;
     }
     setOtpLoading(true);
@@ -131,7 +131,7 @@ export default function LoginPage() {
       }
       setOtpStatus({
         type: 'success',
-        message: 'Email OTP verified successfully! You may now sign in with your password.',
+        message: 'Code accepted. You can now sign in with your password.',
       });
       setEmail(otpEmail.trim());
     } catch (err) {
@@ -141,281 +141,253 @@ export default function LoginPage() {
     }
   };
 
+  const tabClass = (on) =>
+    `min-h-12 px-3 rounded-lg text-lg font-semibold ${
+      on ? 'bg-blue-700 text-white' : 'bg-white text-slate-900 border border-slate-300 hover:bg-slate-100'
+    }`;
+
+  const demoBtn = 'w-full min-h-16 p-4 rounded-xl bg-white hover:bg-slate-100 border-2 border-slate-300 text-left flex items-center justify-between gap-3 disabled:opacity-60';
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Header />
 
-      <main className="flex-1 flex items-center justify-center px-4 py-12">
-        <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-5 gap-6">
+      <main className="flex-1 flex items-center justify-center px-4 py-10">
+        <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-5 gap-6">
           {/* Left: Auth Card */}
-          <div className="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl">
-            <div className="flex items-center justify-between mb-6">
+          <div className="lg:col-span-3 bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm">
+            <div className="flex items-start justify-between gap-4 mb-6">
               <div>
-                <h1 className="text-2xl font-bold text-white tracking-tight">Sign In</h1>
-                <p className="text-xs text-slate-400 mt-1">
-                  Access patient EHR, doctor clinical AI scribe, or pharmacy inventory.
+                <h1 className="text-3xl sm:text-4xl font-bold text-slate-900">Sign in</h1>
+                <p className="text-lg text-slate-700 mt-2">
+                  Enter your email and password to see your records, patients, or pharmacy.
                 </p>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 text-blue-400 flex items-center justify-center">
-                <LogIn className="w-5 h-5" />
+              <div className="w-12 h-12 shrink-0 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center">
+                <LogIn className="w-6 h-6" aria-hidden="true" />
               </div>
             </div>
 
             {/* Tab Switcher */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 mb-6">
-              <button
-                type="button"
-                onClick={() => setActiveTab('password')}
-                className={`py-2 rounded-lg text-xs font-semibold transition ${
-                  activeTab === 'password'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Password Sign In
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-6">
+              <button type="button" onClick={() => setActiveTab('password')} aria-pressed={activeTab === 'password'} className={tabClass(activeTab === 'password')}>
+                Sign in with password
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('otp')}
-                className={`py-2 rounded-lg text-xs font-semibold transition ${
-                  activeTab === 'otp'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Email OTP Verification
+              <button type="button" onClick={() => setActiveTab('otp')} aria-pressed={activeTab === 'otp'} className={tabClass(activeTab === 'otp')}>
+                Get a code by email
               </button>
             </div>
 
             {error && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <div role="alert" className="mb-5 p-4 rounded-xl bg-red-50 border border-red-300 text-red-900 text-base font-medium flex items-center gap-3">
+                <AlertCircle className="w-6 h-6 shrink-0 text-red-700" aria-hidden="true" />
                 <span>{error}</span>
               </div>
             )}
 
             {activeTab === 'password' ? (
-              <form onSubmit={handlePasswordLogin} className="space-y-4">
+              <form onSubmit={handlePasswordLogin} className="space-y-5">
                 <div>
-                  <label htmlFor="login-email" className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Email Address
+                  <label htmlFor="login-email" className="block text-lg font-semibold text-slate-900 mb-2">
+                    Email address
                   </label>
                   <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Mail className="w-5 h-5 text-slate-600 absolute left-4 top-1/2 -translate-y-1/2" aria-hidden="true" />
                     <input
                       id="login-email"
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@telehealth.org"
+                      placeholder="you@example.org"
                       required
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                      className="w-full pl-12 pr-4 min-h-12 py-2 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 placeholder-slate-600 focus:outline-none focus:border-blue-700"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label htmlFor="login-password" className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label htmlFor="login-password" className="block text-lg font-semibold text-slate-900 mb-2">
                     Password
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-5 h-5 text-slate-600 absolute left-4 top-1/2 -translate-y-1/2" aria-hidden="true" />
                     <input
                       id="login-password"
                       type="password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
+                      placeholder="Your password"
                       required
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                      className="w-full pl-12 pr-4 min-h-12 py-2 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 placeholder-slate-600 focus:outline-none focus:border-blue-700"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label htmlFor="login-role" className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Account Role <span className="text-slate-500">(optional)</span>
+                  <label htmlFor="login-role" className="block text-lg font-semibold text-slate-900 mb-2">
+                    I am a <span className="text-slate-700 font-normal">(optional)</span>
                   </label>
                   <select
                     id="login-role"
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+                    className="w-full px-4 min-h-12 py-2 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 focus:outline-none focus:border-blue-700"
                   >
-                    <option value="">Auto-detect Role</option>
-                    <option value="01">01 — Patient</option>
-                    <option value="02">02 — Doctor</option>
-                    <option value="03">03 — Pharmacist</option>
+                    <option value="">Not sure (find it for me)</option>
+                    <option value="01">Patient</option>
+                    <option value="02">Doctor</option>
+                    <option value="03">Pharmacist</option>
                   </select>
                 </div>
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
+                  className="w-full min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white flex items-center justify-center gap-2 disabled:opacity-60"
                 >
-                  <span>{submitting ? 'Signing in...' : 'Sign In to Portal'}</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span>{submitting ? 'Signing in...' : 'Sign in'}</span>
+                  <ArrowRight className="w-5 h-5" aria-hidden="true" />
                 </button>
               </form>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-5">
                 {otpStatus.message && (
                   <div
-                    className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                    role="alert"
+                    className={`p-4 rounded-xl border text-base font-medium flex items-center gap-3 ${
                       otpStatus.type === 'success'
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                        : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-red-50 border-red-300 text-red-900'
                     }`}
                   >
                     {otpStatus.type === 'success' ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                      <CheckCircle2 className="w-6 h-6 shrink-0 text-emerald-700" aria-hidden="true" />
                     ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                      <AlertCircle className="w-6 h-6 shrink-0 text-red-700" aria-hidden="true" />
                     )}
                     <span>{otpStatus.message}</span>
                   </div>
                 )}
 
                 <form onSubmit={handleSendOtp} className="space-y-3">
-                  <label htmlFor="otp-email" className="block text-xs font-medium text-slate-300">
-                    Registered Email
+                  <label htmlFor="otp-email" className="block text-lg font-semibold text-slate-900 mb-2">
+                    Your email address
                   </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="otp-email"
-                      type="email"
-                      value={otpEmail}
-                      onChange={(e) => setOtpEmail(e.target.value)}
-                      placeholder="kartik@telehealth.org"
-                      required
-                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={otpLoading}
-                      className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {otpLoading ? 'Sending...' : otpSent ? 'Resend OTP' : 'Send OTP'}
-                    </button>
-                  </div>
+                  <input
+                    id="otp-email"
+                    type="email"
+                    value={otpEmail}
+                    onChange={(e) => setOtpEmail(e.target.value)}
+                    placeholder="you@example.org"
+                    required
+                    className="w-full px-4 min-h-12 py-2 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 placeholder-slate-600 focus:outline-none focus:border-blue-700"
+                  />
+                  <button
+                    type="submit"
+                    disabled={otpLoading}
+                    className="w-full min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-60"
+                  >
+                    {otpLoading ? 'Sending...' : otpSent ? 'Send the code again' : 'Send me a code'}
+                  </button>
                 </form>
 
-                <form onSubmit={handleVerifyOtp} className="space-y-3 pt-2 border-t border-slate-800">
-                  <label htmlFor="otp-code" className="block text-xs font-medium text-slate-300">
-                    6-Digit Verification Code
+                <form onSubmit={handleVerifyOtp} className="space-y-3 pt-5 border-t border-slate-200">
+                  <label htmlFor="otp-code" className="block text-lg font-semibold text-slate-900 mb-2">
+                    6-digit code from your email
                   </label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="otp-code"
-                        type="text"
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value)}
-                        placeholder="123456"
-                        maxLength={6}
-                        className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={otpLoading}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition disabled:opacity-50 whitespace-nowrap"
-                    >
-                      Verify OTP
-                    </button>
+                  <div className="relative">
+                    <KeyRound className="w-5 h-5 text-slate-600 absolute left-4 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                    <input
+                      id="otp-code"
+                      type="text"
+                      inputMode="numeric"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="123456"
+                      maxLength={6}
+                      className="w-full pl-12 pr-4 min-h-12 py-2 rounded-xl bg-white border-2 border-slate-300 text-lg text-slate-900 placeholder-slate-600 focus:outline-none focus:border-blue-700 tracking-widest"
+                    />
                   </div>
+                  <button
+                    type="submit"
+                    disabled={otpLoading}
+                    className="w-full min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-60"
+                  >
+                    Check my code
+                  </button>
                 </form>
               </div>
             )}
 
-            <div className="mt-6 pt-5 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-              <span>New to Smart Telehealth?</span>
-              <Link href="/signup" className="text-blue-400 hover:text-blue-300 font-semibold">
-                Create an Account &rarr;
+            <div className="mt-6 pt-5 border-t border-slate-200 flex flex-col gap-3 text-lg text-slate-700">
+              <span>New here?</span>
+              <Link href="/signup" className="w-full min-h-12 px-5 text-lg font-semibold rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-blue-800 inline-flex items-center justify-center">
+                Create an account
               </Link>
             </div>
           </div>
 
-          {/* Right: 1-Click Demo Personas */}
-          <div className="lg:col-span-2 bg-slate-900/70 border border-slate-800 rounded-3xl p-6 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-2">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Instant Sandbox Access</span>
-              </div>
-              <h2 className="text-lg font-bold text-white">1-Click Demo Personas</h2>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                Sign in immediately with pre-seeded clinical roles to evaluate workflows without manual registration.
-              </p>
+          {/* Right: demo accounts */}
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-6">
+            <div className="flex items-center gap-2 text-base font-semibold text-emerald-900 mb-2">
+              <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+              <span>Just looking around?</span>
+            </div>
+            <h2 className="text-2xl font-bold text-slate-900">Try a demo account</h2>
+            <p className="text-base text-slate-700 mt-2">
+              Press one button to sign in with a sample account. No sign-up needed.
+            </p>
 
-              <div className="mt-5 space-y-3">
-                <button
-                  type="button"
-                  disabled={Boolean(demoLoading)}
-                  onClick={() => handleDemoLogin('patient')}
-                  className="w-full p-3.5 rounded-2xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-blue-500/40 text-left flex items-center justify-between transition group disabled:opacity-50"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center">
-                      <User className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-white">Patient: Kartik</div>
-                      <div className="text-[11px] text-slate-400">Records, Labs & AI Chat</div>
-                    </div>
+            <div className="mt-5 space-y-3">
+              <button type="button" disabled={Boolean(demoLoading)} onClick={() => handleDemoLogin('patient')} className={demoBtn}>
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center shrink-0">
+                    <User className="w-5 h-5" aria-hidden="true" />
                   </div>
-                  <span className="text-xs text-blue-400 font-semibold">
-                    {demoLoading === 'patient' ? 'Signing in...' : 'Enter →'}
-                  </span>
-                </button>
+                  <div>
+                    <div className="text-lg font-bold text-slate-900">Patient: Kartik</div>
+                    <div className="text-base text-slate-700">Records, lab results, health chat</div>
+                  </div>
+                </div>
+                <span className="text-base text-blue-800 font-semibold whitespace-nowrap">
+                  {demoLoading === 'patient' ? 'Signing in...' : 'Open'}
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  disabled={Boolean(demoLoading)}
-                  onClick={() => handleDemoLogin('doctor')}
-                  className="w-full p-3.5 rounded-2xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-emerald-500/40 text-left flex items-center justify-between transition group disabled:opacity-50"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
-                      <Stethoscope className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-white">Doctor: Dr. Priya</div>
-                      <div className="text-[11px] text-slate-400">Queue, AI Scribe & Rx</div>
-                    </div>
+              <button type="button" disabled={Boolean(demoLoading)} onClick={() => handleDemoLogin('doctor')} className={demoBtn}>
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 flex items-center justify-center shrink-0">
+                    <Stethoscope className="w-5 h-5" aria-hidden="true" />
                   </div>
-                  <span className="text-xs text-emerald-400 font-semibold">
-                    {demoLoading === 'doctor' ? 'Signing in...' : 'Enter →'}
-                  </span>
-                </button>
+                  <div>
+                    <div className="text-lg font-bold text-slate-900">Doctor: Dr. Priya</div>
+                    <div className="text-base text-slate-700">Patient list, notes, prescriptions</div>
+                  </div>
+                </div>
+                <span className="text-base text-blue-800 font-semibold whitespace-nowrap">
+                  {demoLoading === 'doctor' ? 'Signing in...' : 'Open'}
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  disabled={Boolean(demoLoading)}
-                  onClick={() => handleDemoLogin('pharmacist')}
-                  className="w-full p-3.5 rounded-2xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-amber-500/40 text-left flex items-center justify-between transition group disabled:opacity-50"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center">
-                      <Building2 className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-white">Pharmacist: Apollo</div>
-                      <div className="text-[11px] text-slate-400">Shelf Inventory & Surge Alerts</div>
-                    </div>
+              <button type="button" disabled={Boolean(demoLoading)} onClick={() => handleDemoLogin('pharmacist')} className={demoBtn}>
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-center justify-center shrink-0">
+                    <Building2 className="w-5 h-5" aria-hidden="true" />
                   </div>
-                  <span className="text-xs text-amber-400 font-semibold">
-                    {demoLoading === 'pharmacist' ? 'Signing in...' : 'Enter →'}
-                  </span>
-                </button>
-              </div>
+                  <div>
+                    <div className="text-lg font-bold text-slate-900">Pharmacist: Apollo</div>
+                    <div className="text-base text-slate-700">Medicine stock and health alerts</div>
+                  </div>
+                </div>
+                <span className="text-base text-blue-800 font-semibold whitespace-nowrap">
+                  {demoLoading === 'pharmacist' ? 'Signing in...' : 'Open'}
+                </span>
+              </button>
             </div>
 
-            <div className="mt-6 p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-              JWT session tokens are stored securely in browser storage and attached automatically to protected endpoints.
-            </div>
+            <p className="mt-6 p-4 rounded-xl bg-slate-100 border border-slate-200 text-base text-slate-700">
+              Your sign-in is kept safe on this device.
+            </p>
           </div>
         </div>
       </main>

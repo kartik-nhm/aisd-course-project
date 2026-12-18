@@ -87,18 +87,18 @@ export default function DoctorPatientsPage() {
   };
 
   const shell = (children) => (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Header />
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-8">{children}</main>
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">{children}</main>
     </div>
   );
 
-  if (authLoading) return shell(<p className="text-sm text-slate-400">Loading...</p>);
+  if (authLoading) return shell(<p className="text-lg text-slate-700">Loading...</p>);
   if (!allowed) {
     return shell(
-      <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 max-w-lg">
-        <h1 className="font-display text-xl font-bold text-white mb-2">Patient roster</h1>
-        <p className="text-sm text-slate-400">
+      <div className="p-6 rounded-2xl bg-white border border-slate-200 max-w-lg">
+        <h1 className="font-display text-2xl font-bold text-slate-900 mb-2">Patient roster</h1>
+        <p className="text-lg text-slate-700">
           {user
             ? 'This page is for doctors and administrators. Your account cannot view the patient roster.'
             : 'Sign in with a doctor or administrator account to view your patients.'}
@@ -108,7 +108,7 @@ export default function DoctorPatientsPage() {
   }
 
   const detail = (
-    <section aria-label="Visit history" className="bg-slate-900 border border-slate-800 rounded-3xl p-5">
+    <section aria-label="Visit history" className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
       <button
         type="button"
         onClick={() => setSelected(null)}
@@ -116,17 +116,17 @@ export default function DoctorPatientsPage() {
         data-agent-action="close-history"
         data-agent-risk="read"
         data-agent-label="Back to patient list"
-        className="lg:hidden mb-3 inline-flex items-center gap-1 text-xs text-slate-300 hover:text-white"
+        className="lg:hidden mb-4 inline-flex items-center gap-2 min-h-12 px-5 rounded-xl border border-slate-300 bg-white text-lg font-semibold text-slate-900 hover:bg-slate-100"
       >
-        <ArrowLeft className="w-3.5 h-3.5" /> Back to list
+        <ArrowLeft className="w-5 h-5" /> Back to patient list
       </button>
       {selected && (
         <>
           <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
             <div>
-              <h2 className="font-display text-lg font-bold text-white">{selected.name || 'Name not recorded'}</h2>
-              <p className="text-xs text-slate-400 font-mono">{selected.phone}</p>
-              {selected.allergies && <p className="text-xs text-rose-300 mt-1">Allergies: {selected.allergies}</p>}
+              <h2 className="font-display text-2xl font-bold text-slate-900">{selected.name || 'Name not recorded'}</h2>
+              <p className="text-lg text-slate-700 font-mono">{selected.phone}</p>
+              {selected.allergies && <p className="text-lg font-semibold text-red-800 mt-2 px-3 py-2 rounded-xl bg-red-50 border border-red-300">Allergies: {selected.allergies}</p>}
             </div>
             <button
               type="button"
@@ -136,35 +136,35 @@ export default function DoctorPatientsPage() {
               data-agent-action="download-history-pdf"
               data-agent-risk="read"
               data-agent-label="Download full history (PDF)"
-              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-xs font-semibold text-white flex items-center gap-1.5"
+              className="min-h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-lg font-semibold text-white flex items-center gap-2"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-5 h-5" />
               {downloading ? 'Preparing...' : 'Download full history (PDF)'}
             </button>
           </div>
-          {historyError && <p role="alert" className="text-xs text-rose-300 mb-3">{historyError}</p>}
-          {!history && !historyError && <p className="text-sm text-slate-400">Loading history...</p>}
+          {historyError && <p role="alert" className="text-base text-red-800 font-medium mb-3">{historyError}</p>}
+          {!history && !historyError && <p className="text-lg text-slate-700">Loading history...</p>}
           {history && (
             <ol className="space-y-3">
               {history.visits.map((v) => (
-                <li key={v.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                <li key={v.id} className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-base">
                   <div className="flex flex-wrap justify-between gap-2 mb-1">
-                    <strong className="text-white">{fmtDate(v.date)}</strong>
-                    <span className="text-slate-400">
+                    <strong className="text-lg text-slate-900">{fmtDate(v.date)}</strong>
+                    <span className="text-slate-700">
                       {v.doctorName || 'Doctor not recorded'} · {v.isSigned ? 'Signed' : 'Draft'}
                     </span>
                   </div>
-                  <p className="text-slate-200">
+                  <p className="text-slate-900">
                     Diagnosis: {v.diagnosis.length ? v.diagnosis.join('; ') : 'Not recorded'}
                   </p>
-                  {v.symptoms.length > 0 && <p className="text-slate-400">Symptoms: {v.symptoms.join('; ')}</p>}
+                  {v.symptoms.length > 0 && <p className="text-slate-700">Symptoms: {v.symptoms.join('; ')}</p>}
                   {Object.keys(v.vitals).length > 0 && (
-                    <p className="text-slate-400">
+                    <p className="text-slate-700">
                       Vitals: {Object.entries(v.vitals).map(([k, val]) => `${k} ${val}`).join(', ')}
                     </p>
                   )}
                   {v.prescription.length > 0 && (
-                    <ul className="mt-1 text-slate-300 list-disc pl-4">
+                    <ul className="mt-1 text-slate-800 list-disc pl-4">
                       {v.prescription.map((m, i) => (
                         <li key={i}>
                           {m.medicine}
@@ -186,15 +186,15 @@ export default function DoctorPatientsPage() {
   return shell(
     <>
       <div className="mb-6">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-white">Patient roster</h1>
-        <p className="text-sm text-slate-400 mt-1">Patients you have consulted, newest visit first.</p>
+        <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900">Patient roster</h1>
+        <p className="text-lg text-slate-700 mt-1">Patients you have consulted, newest visit first.</p>
       </div>
 
       <div className="grid lg:grid-cols-2 gap-6">
         <section aria-label="Patients" className={selected ? 'hidden lg:block' : ''}>
-          <label htmlFor="roster-search" className="sr-only">Search patients</label>
+          <label htmlFor="roster-search" className="block text-lg font-semibold text-slate-900 mb-2">Find a patient</label>
           <div className="relative mb-4">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-5 h-5 text-slate-600 absolute left-4 top-1/2 -translate-y-1/2" />
             <input
               id="roster-search"
               type="search"
@@ -205,19 +205,19 @@ export default function DoctorPatientsPage() {
               data-agent-action="search-patients"
               data-agent-risk="read"
               data-agent-label="Search patients"
-              className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+              className="w-full min-h-12 pl-12 pr-4 rounded-xl bg-white border border-slate-300 text-lg text-slate-900 focus:outline-none focus:border-blue-700 focus:ring-2 focus:ring-blue-700/30"
             />
           </div>
 
           {error && (
-            <p role="alert" className="mb-3 text-xs text-rose-300 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4" /> {error}
+            <p role="alert" className="mb-3 text-base font-medium text-red-800 flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5" /> {error}
             </p>
           )}
-          {loading && patients.length === 0 && <p className="text-sm text-slate-400">Loading patients...</p>}
+          {loading && patients.length === 0 && <p className="text-lg text-slate-700">Loading patients...</p>}
           {!loading && !error && patients.length === 0 && (
-            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 text-sm text-slate-400 flex gap-3">
-              <Users className="w-5 h-5 shrink-0 text-slate-500" />
+            <div className="p-6 rounded-2xl bg-white border border-slate-200 text-lg text-slate-700 flex gap-3">
+              <Users className="w-6 h-6 shrink-0 text-slate-600" />
               <span>
                 {query
                   ? 'No patients match your search.'
@@ -225,7 +225,7 @@ export default function DoctorPatientsPage() {
               </span>
             </div>
           )}
-          <ul className="space-y-2">
+          <ul className="space-y-3">
             {patients.map((p) => (
               <li key={p.phone}>
                 <button
@@ -236,20 +236,20 @@ export default function DoctorPatientsPage() {
                   data-agent-action="open-patient-history"
                   data-agent-risk="read"
                   data-agent-label={`Open history for ${p.name || p.phone}`}
-                  className={`w-full text-left p-3.5 rounded-xl border transition ${
+                  className={`w-full text-left p-4 min-h-12 rounded-xl border transition ${
                     selected?.phone === p.phone
-                      ? 'bg-slate-800 border-blue-500'
-                      : 'bg-slate-900 border-slate-800 hover:bg-slate-800'
+                      ? 'bg-white border-blue-700 ring-2 ring-blue-700/30'
+                      : 'bg-white border-slate-200 hover:bg-slate-100'
                   }`}
                 >
                   <div className="flex flex-wrap justify-between gap-x-3">
-                    <strong className="text-sm text-white">{p.name || 'Name not recorded'}</strong>
-                    <span className="text-xs font-mono text-slate-400">{p.phone}</span>
+                    <strong className="text-xl text-slate-900">{p.name || 'Name not recorded'}</strong>
+                    <span className="text-base font-mono text-slate-700">{p.phone}</span>
                   </div>
-                  <div className="text-xs text-slate-400 mt-1">
+                  <div className="text-base text-slate-700 mt-1">
                     {p.visitCount} {p.visitCount === 1 ? 'visit' : 'visits'} · Last visit {fmtDate(p.lastVisit)}
                   </div>
-                  <div className="text-xs text-slate-300 mt-0.5">
+                  <div className="text-base text-slate-800 mt-0.5">
                     Last diagnosis: {p.lastDiagnosis.length ? p.lastDiagnosis.join('; ') : 'Not recorded'}
                   </div>
                 </button>
@@ -260,7 +260,7 @@ export default function DoctorPatientsPage() {
 
         <div className={selected ? '' : 'hidden lg:block'}>
           {selected ? detail : (
-            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 text-sm text-slate-400">
+            <div className="p-6 rounded-2xl bg-white border border-slate-200 text-lg text-slate-700">
               Select a patient to see their visit history.
             </div>
           )}

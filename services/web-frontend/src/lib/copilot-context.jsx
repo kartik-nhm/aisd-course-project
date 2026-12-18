@@ -159,6 +159,17 @@ export function CopilotProvider({ children }) {
     if (!toolDef?.name || typeof toolDef.handler !== 'function') {
       return () => {};
     }
+    const existing = toolRegistryRef.current.get(toolDef.name);
+    const nextMeta = JSON.stringify({
+      name: toolDef.name,
+      description: toolDef.description || '',
+      risk: toolDef.risk || 'read',
+      parametersSchema: toolDef.parametersSchema || { type: 'object', properties: {} },
+      targetAgentId: toolDef.targetAgentId || null,
+      targetEntityId: toolDef.targetEntityId || null,
+    });
+    const prevMeta = existing?._metaKey;
+
     const normalized = {
       name: toolDef.name,
       description: toolDef.description || '',
@@ -167,10 +178,13 @@ export function CopilotProvider({ children }) {
       targetAgentId: toolDef.targetAgentId || null,
       targetEntityId: toolDef.targetEntityId || null,
       handler: toolDef.handler,
+      _metaKey: nextMeta,
     };
     toolRegistryRef.current.set(normalized.name, normalized);
     syncWebMcpTool('register', normalized);
-    setRegistryVersion((v) => v + 1);
+    if (prevMeta !== nextMeta) {
+      setRegistryVersion((v) => v + 1);
+    }
 
     return () => {
       const current = toolRegistryRef.current.get(normalized.name);
@@ -460,7 +474,7 @@ export function CopilotProvider({ children }) {
   }, [stopStreaming, clearSpotlight]);
 
   const sendMessage = useCallback(
-    async (promptText) => {
+    async (promptText, sendOptions = {}) => {
       const trimmed = String(promptText || '').trim();
       if (!trimmed || isStreaming) return;
 
@@ -757,6 +771,8 @@ export function CopilotProvider({ children }) {
             route: pathname,
             role: user?.role || 'guest',
             history: historySnapshot,
+            // Sent only when the user just shared their location for this request.
+            ...(sendOptions.location ? { clientLocation: sendOptions.location } : {}),
             vacpCapabilities: vacp.getCapabilities(),
             vacpState: vacp.getState(),
             uiTools: Array.from(toolRegistryRef.current.values()).map((t) => ({
@@ -848,6 +864,52 @@ export function CopilotProvider({ children }) {
     },
     [isStreaming, messages, pathname, user?.role, token, invokeUiTool, setSpotlight, vacp]
   );
+
+  // Built-in tool: ask the browser for the user's location (the browser shows its own permission prompt),
+  // then re-ask the copilot with those coordinates. The location goes only to this app's own API.
+  const pendingResendRef = useRef(null);
+  useEffect(() => {
+    return registerTool({
+      name: 'ui_get_user_location',
+      description: 'Ask the browser for the user\'s current location (the user approves it in the browser prompt) to find nearby services.',
+      risk: 'read',
+      parametersSchema: { type: 'object', properties: { resendMessage: { type: 'string' } } },
+      handler: async ({ resendMessage = '' } = {}) => {
+        const insecure = typeof window !== 'undefined' && window.isSecureContext === false;
+        if (insecure || typeof navigator === 'undefined' || !navigator.geolocation) {
+          appendAssistantNotice('Your browser does not allow location on this address. Tell me your 6-digit pincode instead, for example "pharmacies near 560038".');
+          return { ok: false, error: 'LOCATION_UNAVAILABLE' };
+        }
+        try {
+          const pos = await new Promise((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 })
+          );
+          const location = {
+            lat: Number(pos.coords.latitude.toFixed(5)),
+            lng: Number(pos.coords.longitude.toFixed(5)),
+          };
+          if (resendMessage) pendingResendRef.current = { text: resendMessage, location };
+          return { ok: true, located: true };
+        } catch (err) {
+          const denied = err && err.code === 1;
+          appendAssistantNotice(
+            denied
+              ? 'Location was not shared. Tell me your 6-digit pincode instead, for example "pharmacies near 560038".'
+              : 'Could not get your location. Tell me your 6-digit pincode instead, for example "pharmacies near 560038".'
+          );
+          return { ok: false, error: denied ? 'LOCATION_DENIED' : 'LOCATION_FAILED' };
+        }
+      },
+    });
+  }, [registerTool, appendAssistantNotice]);
+
+  // Once the current answer has finished, ask again with the shared location.
+  useEffect(() => {
+    if (isStreaming || !pendingResendRef.current) return;
+    const { text, location } = pendingResendRef.current;
+    pendingResendRef.current = null;
+    sendMessage(`${text} (using my current location)`, { location });
+  }, [isStreaming, sendMessage]);
 
   const value = {
     isOpen,

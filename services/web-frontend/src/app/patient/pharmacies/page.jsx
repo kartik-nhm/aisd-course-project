@@ -16,10 +16,10 @@ const TIER_GROUPS = [
 ];
 
 const STATUS_STYLES = {
-  'In stock': 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-  'Low stock': 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-  'Out of stock': 'bg-red-500/15 text-red-300 border-red-500/30',
-  'Not listed': 'bg-slate-800 text-slate-300 border-slate-700',
+  'In stock': 'bg-emerald-50 text-emerald-800 border-emerald-300',
+  'Low stock': 'bg-amber-50 text-amber-800 border-amber-300',
+  'Out of stock': 'bg-red-50 text-red-700 border-red-300',
+  'Not listed': 'bg-slate-100 text-slate-700 border-slate-300',
 };
 
 function toTelHref(phone) {
@@ -208,14 +208,14 @@ function PharmacyFinder() {
   const hasMedicines = Boolean(result?.searchedMedicines);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <Header />
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-8">
-        <div className="pb-6 border-b border-slate-800 mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="pb-6 border-b border-slate-200 mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4 leading-relaxed">
           <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-white">Find a pharmacy near you</h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Share your browser location to sort pharmacies by distance, or enter your 6-digit pincode. Add medicine names to check live shelf availability.
+            <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900">Find a pharmacy near you</h1>
+            <p className="mt-3 max-w-2xl rounded-2xl border border-blue-300 bg-blue-50 px-5 py-4 text-lg text-blue-900 leading-relaxed">
+              <strong>What to do here:</strong> Press &quot;Use my location&quot;, or type your 6-digit area code (pincode). You can also type the medicines you need to see which shops have them.
             </p>
           </div>
           <button
@@ -226,36 +226,36 @@ function PharmacyFinder() {
             data-agent-action="request-location"
             data-agent-risk="read"
             data-agent-label="Use My Current Location"
-            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-semibold text-blue-300 hover:text-white inline-flex items-center gap-2 transition shrink-0 disabled:opacity-60"
+            className="min-h-12 px-5 rounded-xl bg-white hover:bg-slate-100 border-2 border-blue-700 text-lg font-semibold text-blue-700 hover:text-blue-800 inline-flex items-center gap-2 transition shrink-0 disabled:opacity-60"
           >
-            {locating ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <LocateFixed className="w-4 h-4" aria-hidden="true" />}
-            <span>{locating ? 'Locating...' : 'Use my location'}</span>
+            {locating ? <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" /> : <LocateFixed className="w-5 h-5" aria-hidden="true" />}
+            <span>{locating ? 'Finding you...' : 'Use my location'}</span>
           </button>
         </div>
 
         {(locationInfo || locationNotice) && (
           <div className="mb-5">
             {locationInfo ? (
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300">
-                <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-lg text-emerald-900">
+                <LocateFixed className="w-5 h-5 shrink-0" />
                 <span>
-                  Using your GPS location
+                  Using your current location
                   {locationInfo.resolvedArea ? ` (${locationInfo.resolvedArea})` : ''}
                   {locationInfo.resolvedPincode ? ` · Pincode ${locationInfo.resolvedPincode}` : ''}
                 </span>
               </div>
             ) : (
-              <p className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              <p className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-lg text-amber-900">
                 {locationNotice}
               </p>
             )}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="grid gap-4 sm:grid-cols-[10rem_1fr_auto] sm:items-end mb-8" noValidate>
+        <form onSubmit={handleSubmit} className="grid gap-4 sm:grid-cols-[12rem_1fr_auto] sm:items-end mb-8" noValidate>
           <div>
-            <label htmlFor="pharmacy-pincode" className="block text-sm font-medium text-slate-300 mb-1">
-              Pincode
+            <label htmlFor="pharmacy-pincode" className="block text-lg font-semibold text-slate-900 mb-2">
+              Your pincode (6 digits)
             </label>
             <input
               id="pharmacy-pincode"
@@ -274,12 +274,12 @@ function PharmacyFinder() {
               data-agent-action="input-pincode"
               data-agent-risk="read"
               data-agent-label="Pharmacy Search Pincode"
-              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              className="w-full min-h-12 px-4 rounded-xl bg-white border border-slate-300 text-lg text-slate-900 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             />
           </div>
           <div>
-            <label htmlFor="pharmacy-medicines" className="block text-sm font-medium text-slate-300 mb-1">
-              Medicines <span className="text-slate-500 font-normal">(optional, separate with commas)</span>
+            <label htmlFor="pharmacy-medicines" className="block text-lg font-semibold text-slate-900 mb-2">
+              Medicines you need <span className="text-slate-700 font-normal">(optional, separate with commas)</span>
             </label>
             <input
               id="pharmacy-medicines"
@@ -290,7 +290,7 @@ function PharmacyFinder() {
               data-agent-action="input-medicines"
               data-agent-risk="read"
               data-agent-label="Pharmacy Search Medicines"
-              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              className="w-full min-h-12 px-4 rounded-xl bg-white border border-slate-300 text-lg text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             />
           </div>
           <button
@@ -300,32 +300,32 @@ function PharmacyFinder() {
             data-agent-action="search-pharmacies"
             data-agent-risk="read"
             data-agent-label="Search Nearby Pharmacies"
-            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-sm font-semibold text-white shadow-sm flex items-center justify-center gap-2 transition focus-visible:ring-2 focus-visible:ring-blue-300"
+            className="min-h-12 px-6 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-lg font-semibold text-white shadow-sm flex items-center justify-center gap-2 transition focus-visible:ring-2 focus-visible:ring-blue-600"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Search className="w-4 h-4" aria-hidden="true" />}
-            {loading ? 'Searching' : 'Search'}
+            {loading ? <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" /> : <Search className="w-5 h-5" aria-hidden="true" />}
+            {loading ? 'Searching' : 'Find pharmacies'}
           </button>
         </form>
 
         <div aria-live="polite">
           {error && (
-            <p id="pharmacy-error" role="alert" className="mb-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+            <p id="pharmacy-error" role="alert" className="mb-6 rounded-xl border border-red-300 bg-red-50 px-5 py-4 text-lg text-red-800">
               {error}
             </p>
           )}
 
           {!result && !error && !loading && (
-            <p className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-6 text-sm text-slate-400">
+            <p className="rounded-xl border border-slate-200 bg-white px-5 py-6 text-lg text-slate-700">
               {locating
-                ? 'Requesting location access to find nearby pharmacies…'
+                ? 'Asking your device for your location...'
                 : 'Enter your 6-digit pincode or click Use my location to see pharmacies around you.'}
             </p>
           )}
 
           {result && pharmacies.length === 0 && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-6 text-sm text-slate-300">
-              <p className="font-medium text-white">No registered pharmacies found near {result.pincode || 'your location'}.</p>
-              <p className="mt-1 text-slate-400">
+            <div className="rounded-xl border border-slate-200 bg-white px-5 py-6 text-lg text-slate-700">
+              <p className="font-medium text-slate-900">No registered pharmacies found near {result.pincode || 'your location'}.</p>
+              <p className="mt-1 text-slate-700">
                 Try the pincode of a neighbouring area, or check that you typed it correctly.
               </p>
             </div>
@@ -339,27 +339,27 @@ function PharmacyFinder() {
               if (!items.length) return null;
               return (
                 <section key={group.tier} aria-labelledby={`tier-${group.tier}`}>
-                  <h2 id={`tier-${group.tier}`} className="font-display text-lg font-semibold text-white">
+                  <h2 id={`tier-${group.tier}`} className="font-display text-2xl font-bold text-slate-900">
                     {group.label}
                   </h2>
-                  <p className="text-xs text-slate-500 mb-3">{group.hint}</p>
+                  <p className="text-lg text-slate-700 mb-3">{group.hint}</p>
                   <ul className="space-y-3">
                     {items.map((p, idx) => {
                       const tel = toTelHref(p.phone);
                       return (
-                        <li key={`${p.name}-${p.pincode}-${idx}`} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+                        <li key={`${p.name}-${p.pincode}-${idx}`} className="rounded-2xl border border-slate-200 bg-white p-5">
                           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
-                                <h3 className="font-display text-base font-semibold text-white break-words">{p.name}</h3>
+                                <h3 className="font-display text-xl font-bold text-slate-900 break-words">{p.name}</h3>
                                 {typeof p.distanceKm === 'number' && (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/15 text-blue-300 border border-blue-500/25">
+                                  <span className="inline-flex items-center px-3 py-1 rounded-full text-base font-semibold bg-blue-50 text-blue-700 border border-blue-300">
                                     {p.distanceKm} km away
                                   </span>
                                 )}
                               </div>
-                              <p className="mt-1 flex items-start gap-1.5 text-sm text-slate-400">
-                                <MapPin className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                              <p className="mt-2 flex items-start gap-2 text-lg text-slate-700">
+                                <MapPin className="w-5 h-5 mt-1 shrink-0" aria-hidden="true" />
                                 <span className="break-words">
                                   {p.address ? `${p.address}, ` : ''}
                                   {p.pincode}
@@ -373,13 +373,13 @@ function PharmacyFinder() {
                                 data-agent-action="call-pharmacy"
                                 data-agent-risk="read"
                                 data-agent-label={`Call ${p.name}`}
-                                className="inline-flex items-center gap-1.5 self-start rounded-xl border border-slate-700 px-3 py-2 text-sm font-medium text-blue-300 hover:bg-slate-800 transition"
+                                className="inline-flex items-center gap-1.5 self-start min-h-12 rounded-xl border-2 border-blue-700 px-5 text-lg font-semibold text-blue-700 hover:bg-blue-50 transition"
                               >
-                                <Phone className="w-4 h-4" aria-hidden="true" />
-                                {p.phone}
+                                <Phone className="w-5 h-5" aria-hidden="true" />
+                                Call {p.phone}
                               </a>
                             ) : (
-                              <span className="text-sm text-slate-500">No phone number on file</span>
+                              <span className="text-lg text-slate-700">No phone number on file</span>
                             )}
                           </div>
 
@@ -388,7 +388,7 @@ function PharmacyFinder() {
                               {p.availability.map((a) => (
                                 <li
                                   key={a.medicine}
-                                  className={`rounded-lg border px-2.5 py-1 text-xs ${STATUS_STYLES[a.status] || STATUS_STYLES['Not listed']}`}
+                                  className={`rounded-lg border px-3 py-1.5 text-base ${STATUS_STYLES[a.status] || STATUS_STYLES['Not listed']}`}
                                 >
                                   <span className="font-medium">{a.medicine}</span>: {a.status}
                                 </li>
@@ -411,7 +411,7 @@ function PharmacyFinder() {
 
 export default function PatientPharmaciesPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
+    <Suspense fallback={<div className="min-h-screen bg-slate-50" />}>
       <PharmacyFinder />
     </Suspense>
   );

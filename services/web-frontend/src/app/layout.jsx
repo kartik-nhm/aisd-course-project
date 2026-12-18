@@ -26,8 +26,8 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className={`dark ${heading.variable} ${body.variable}`}>
-      <body className="antialiased bg-slate-950 text-slate-100 min-h-screen m-0 overflow-x-clip">
+    <html lang="en" className={`${heading.variable} ${body.variable}`}>
+      <body className="antialiased bg-slate-50 text-slate-900 min-h-screen m-0 overflow-x-clip">
         <AuthProvider>
           <VacpProvider>
             <CopilotProvider>

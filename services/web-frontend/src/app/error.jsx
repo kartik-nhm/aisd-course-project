@@ -6,31 +6,31 @@ import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
 
 export default function GlobalError({ error, reset }) {
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-4">
-      <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center shadow-xl">
-        <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto mb-4">
-          <AlertTriangle className="w-6 h-6" />
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center px-4 py-10">
+      <div className="max-w-xl w-full bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-sm">
+        <div className="w-16 h-16 rounded-2xl bg-red-50 border border-red-300 text-red-700 flex items-center justify-center mx-auto mb-4">
+          <AlertTriangle className="w-8 h-8" aria-hidden="true" />
         </div>
-        <h1 className="text-xl font-bold text-white">Something went wrong</h1>
-        <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-          {error?.message || 'An unexpected application error occurred. Please try again.'}
+        <h1 className="text-3xl font-bold text-slate-900">Something went wrong</h1>
+        <p className="text-lg text-slate-700 mt-3">
+          {error?.message || 'An unexpected problem happened. Please try again.'}
         </p>
 
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-8 flex flex-col gap-3">
           <button
             type="button"
             onClick={() => reset?.()}
-            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-2 transition"
+            className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-blue-700 hover:bg-blue-800 text-white inline-flex items-center justify-center gap-2"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Try Again
+            <RefreshCw className="w-5 h-5" aria-hidden="true" />
+            Try again
           </button>
           <Link
             href="/"
-            className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 transition"
+            className="min-h-12 px-5 text-lg font-semibold rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-900 inline-flex items-center justify-center gap-2"
           >
-            <Home className="w-3.5 h-3.5" />
-            Back to Home
+            <Home className="w-5 h-5" aria-hidden="true" />
+            Back to home
           </Link>
         </div>
       </div>

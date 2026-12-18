@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /*
- * Night dispensary: a dark, green-tinted clinical palette.
+ * Light, high-contrast, green-tinted clinical palette.
  * Every page was written against Tailwind's slate and blue scales, so we retune
  * those two scales once here instead of editing each page.
  *   slate -> pine-ink neutrals (never grey, always a hint of green)
@@ -38,19 +38,21 @@
 }
 
 :root {
-  --background: #0a1a16;
-  --foreground: #eef4ef;
-  color-scheme: dark;
+  --background: #f6f8f5;
+  --foreground: #13231d;
+  color-scheme: light;
 }
 
 html {
   background: var(--background);
+  font-size: 112.5%;
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
   font-family: var(--font-sans);
+  line-height: 1.6;
   font-feature-settings: "tnum" 1, "cv11" 1;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -75,20 +77,19 @@ p {
 }
 
 :focus-visible {
-  outline: 2px solid #4cc592;
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline: 3px solid #126d49;
+  outline-offset: 3px;
 }
 
 input,
 textarea,
 select {
-  caret-color: #4cc592;
+  caret-color: #126d49;
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: #334d43 transparent;
+  scrollbar-color: #afc2ba transparent;
 }
 
 /* The one authored moment: a new alert slip drops in once, answering a real event. */
@@ -122,6 +123,8 @@ select {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-delay: 0ms !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }

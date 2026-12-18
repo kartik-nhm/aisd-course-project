@@ -12,15 +12,15 @@ const ADHERENCE = { taking: 'Taking medicine', missed: 'Missed doses', stopped: 
 
 function Timeline({ item }) {
   return (
-    <ul className="mt-3 space-y-2 text-sm">
+    <ul className="mt-3 space-y-2 text-base">
       {item.checkIns.map((c) => (
-        <li key={c.index} className="rounded-lg border border-slate-800 px-3 py-2">
-          <span className="text-slate-400">{c.status === 'ANSWERED' ? `Answered ${fmt(c.answeredAt)}` : c.status === 'MISSED' ? 'No reply' : c.status === 'SENT' ? 'Waiting for reply' : `Opens ${fmt(c.dueAt)}`}</span>
+        <li key={c.index} className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+          <span className="text-slate-700">{c.status === 'ANSWERED' ? `Answered ${fmt(c.answeredAt)}` : c.status === 'MISSED' ? 'No reply' : c.status === 'SENT' ? 'Waiting for reply' : `Opens ${fmt(c.dueAt)}`}</span>
           {c.status === 'ANSWERED' && (
             <>
-              <p className="mt-1 text-slate-100">&ldquo;{c.answer}&rdquo;</p>
+              <p className="mt-1 text-slate-900">&ldquo;{c.answer}&rdquo;</p>
               {c.assessment && (
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-1 text-base text-slate-700">
                   {TREND[c.assessment.trend] || 'Not clear'} · {ADHERENCE[c.assessment.adherence] || ADHERENCE.unknown}
                   {c.assessment.newSymptoms?.length ? ` · New: ${c.assessment.newSymptoms.join(', ')}` : ''}
                   {c.assessment.source === 'rule-based' ? ' · read by keyword rules, please check the reply' : ''}
@@ -61,25 +61,25 @@ function Attention({ item, onDone }) {
   };
 
   return (
-    <article className={`rounded-xl border px-4 py-4 ${urgent ? 'border-red-500/50 bg-red-500/5' : 'border-amber-500/40 bg-amber-500/5'}`}>
+    <article className={`rounded-2xl border px-5 py-5 ${urgent ? 'border-red-300 bg-red-50' : 'border-amber-300 bg-amber-50'}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-semibold">{item.patientPhone} · {item.diagnosis[0] || 'Visit'}</h3>
-        <span className={`text-xs font-semibold ${urgent ? 'text-red-300' : 'text-amber-300'}`}>{urgent ? 'Urgent: call now' : 'Needs review'}</span>
+        <h3 className="text-xl font-semibold text-slate-900">{item.patientPhone} · {item.diagnosis[0] || 'Visit'}</h3>
+        <span className={`text-base font-bold ${urgent ? 'text-red-800' : 'text-amber-900'}`}>{urgent ? 'Urgent: call now' : 'Needs review'}</span>
       </div>
-      <p className="mt-1 text-sm text-slate-200">{item.escalation.reason}</p>
+      <p className="mt-1 text-lg text-slate-800">{item.escalation.reason}</p>
       <Timeline item={item} />
-      <label htmlFor={`note-${item.id}`} className="mt-3 block text-sm text-slate-300">What did you do? (saved with the record)</label>
+      <label htmlFor={`note-${item.id}`} className="mt-4 block text-lg font-semibold text-slate-900">What did you do? (saved with the record)</label>
       <input
         id={`note-${item.id}`}
         value={note}
         onChange={(e) => setNote(e.target.value)}
         maxLength={500}
-        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+        className="mt-1 w-full min-h-12 rounded-xl border border-slate-300 bg-white px-4 text-lg text-slate-900"
         placeholder="For example: called the patient, asked them to visit the clinic"
       />
-      {error && <p role="alert" className="mt-2 text-sm text-red-300">{error}</p>}
-      <button type="button" onClick={acknowledge} disabled={busy} className="mt-3 inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50">
-        {busy && <Loader2 className="h-4 w-4 animate-spin" />} Mark as handled
+      {error && <p role="alert" className="mt-2 text-base font-medium text-red-800">{error}</p>}
+      <button type="button" onClick={acknowledge} disabled={busy} className="mt-4 inline-flex min-h-12 items-center gap-2 rounded-xl bg-blue-700 hover:bg-blue-800 px-5 text-lg font-semibold text-white disabled:opacity-50">
+        {busy && <Loader2 className="h-5 w-5 animate-spin" />} Mark as handled
       </button>
     </article>
   );
@@ -89,7 +89,7 @@ export default function DoctorFollowUpsPage() {
   const { user, authFetch, loading: authLoading } = useAuth();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
-  const isDoctor = user && ['doctor', 'admin'].includes(user.role);
+  const isDoctor = user && ['doctor', 'admin'].includes(String(user.role || '').toLowerCase());
 
   const load = useCallback(async () => {
     setError('');
@@ -106,35 +106,35 @@ export default function DoctorFollowUpsPage() {
   useEffect(() => { if (isDoctor) load(); }, [isDoctor, load]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
       <Header />
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-        <h1 className="flex items-center gap-2 text-2xl font-semibold"><HeartPulse className="h-6 w-6 text-emerald-400" /> Follow-ups</h1>
-        <p className="mt-1 text-slate-400">Patients are checked in with after you sign a prescription. They show here when they get worse, stop their medicine, report a danger sign or stop replying.</p>
+        <h1 className="flex items-center gap-2 text-3xl font-bold text-slate-900"><HeartPulse className="h-8 w-8 text-blue-700" /> Follow-ups</h1>
+        <p className="mt-2 text-lg text-slate-700">Patients are checked in with after you sign a prescription. They show here when they get worse, stop their medicine, report a danger sign or stop replying.</p>
 
         {authLoading || (isDoctor && !data && !error) ? (
-          <p className="mt-8 text-slate-400"><Loader2 className="mr-2 inline h-4 w-4 animate-spin" />Loading</p>
+          <p className="mt-8 text-lg text-slate-700"><Loader2 className="mr-2 inline h-5 w-5 animate-spin" />Loading</p>
         ) : !isDoctor ? (
-          <p className="mt-8 text-slate-300">Sign in as a doctor to see follow-ups. <Link href="/" className="underline">Back to home</Link></p>
+          <p className="mt-8 text-lg text-slate-800">Sign in as a doctor to see follow-ups. <Link href="/" className="underline font-semibold text-blue-700">Back to home</Link></p>
         ) : error ? (
-          <p role="alert" className="mt-8 text-red-300">{error}</p>
+          <p role="alert" className="mt-8 text-lg font-medium text-red-800">{error}</p>
         ) : (
           <>
-            <h2 className="mt-8 text-lg font-semibold">Needs your attention ({data.needsAttention.length})</h2>
+            <h2 className="mt-8 text-2xl font-bold text-slate-900">Needs your attention ({data.needsAttention.length})</h2>
             {data.needsAttention.length === 0 ? (
-              <p className="mt-2 text-slate-300">Nobody needs a call right now.</p>
+              <p className="mt-2 text-lg text-slate-800">Nobody needs a call right now.</p>
             ) : (
               <div className="mt-3 space-y-4">{data.needsAttention.map((i) => <Attention key={i.id} item={i} onDone={load} />)}</div>
             )}
-            <h2 className="mt-10 text-lg font-semibold">Other follow-ups ({data.others.length})</h2>
+            <h2 className="mt-10 text-2xl font-bold text-slate-900">Other follow-ups ({data.others.length})</h2>
             {data.others.length === 0 ? (
-              <p className="mt-2 text-slate-300">None yet. Sign a prescription to start one.</p>
+              <p className="mt-2 text-lg text-slate-800">None yet. Sign a prescription to start one.</p>
             ) : (
               <div className="mt-3 space-y-4">
                 {data.others.map((i) => (
-                  <details key={i.id} className="rounded-xl border border-slate-800 px-4 py-3">
-                    <summary className="cursor-pointer text-sm">{i.patientPhone} · {i.diagnosis[0] || 'Visit'} · {i.status === 'COMPLETED' ? 'Completed' : 'In progress'}</summary>
-                    {i.escalation.acknowledgedAt && <p className="mt-2 text-sm text-slate-400">Handled: {i.escalation.doctorNote || 'no note'}</p>}
+                  <details key={i.id} className="rounded-2xl border border-slate-200 bg-white px-5 py-3">
+                    <summary className="cursor-pointer min-h-12 flex items-center text-lg font-semibold text-slate-900">{i.patientPhone} · {i.diagnosis[0] || 'Visit'} · {i.status === 'COMPLETED' ? 'Completed' : 'In progress'}</summary>
+                    {i.escalation.acknowledgedAt && <p className="mt-2 text-base text-slate-700">Handled: {i.escalation.doctorNote || 'no note'}</p>}
                     <Timeline item={i} />
                   </details>
                 ))}

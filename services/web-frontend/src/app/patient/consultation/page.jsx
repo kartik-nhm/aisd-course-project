@@ -141,12 +141,29 @@ export default function PatientConsultationPage() {
   );
 
   // Sync logged-in patient profile if present
+  // Sync logged-in patient profile & saved EHR allergies if present
   useEffect(() => {
-    if (user?.role === 'patient') {
+    if (String(user?.role || '').toLowerCase() === 'patient') {
       if (user.name) setPatientName(user.name);
-      if (user.phone) setPatientPhone(user.phone);
+      if (user.phone) {
+        setPatientPhone(user.phone);
+        const doFetch = authFetch || fetch;
+        doFetch(`${BACKEND_BASE_URL}/api/consultation/records/${encodeURIComponent(user.phone)}`)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            const p = data?.patient;
+            if (!p) return;
+            if (p.name) setPatientName(p.name);
+            if (p.age) setPatientAge(String(p.age));
+            if (p.gender) setPatientGender(p.gender);
+            if (p.allergies !== undefined) {
+              setAllergies(/^(none|none recorded|no known allergies|nkda|n\/a|nil|-)$/i.test(String(p.allergies).trim()) ? '' : String(p.allergies));
+            }
+          })
+          .catch(() => {});
+      }
     }
-  }, [user]);
+  }, [user, authFetch]);
 
   // Sync emergency triage state across chat/session so consult.create_room disables dynamically
   useEffect(() => {
@@ -314,13 +331,13 @@ export default function PatientConsultationPage() {
             const status = String(payload.status || '').toLowerCase();
             if (status === 'accepted') {
               setCallSignalStatus('accepted');
-              setCallSignalMessage(`${payload.doctorName || selectedDoctor?.name || 'Physician'} accepted and is joining the room.`);
+              setCallSignalMessage(`${payload.doctorName || selectedDoctor?.name || 'Physician'} accepted and is joining your call.`);
             } else if (status === 'rejected' || status === 'declined') {
               setCallSignalStatus('rejected');
-              setCallSignalMessage(payload.reason || 'Physician is currently unavailable. Please try another doctor.');
+              setCallSignalMessage(payload.reason || 'The doctor is not available right now. Please try another doctor.');
             } else if (status === 'ringing') {
               setCallSignalStatus('ringing');
-              setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'physician'}...`);
+              setCallSignalMessage(`Calling ${selectedDoctor?.name || 'the doctor'}...`);
             }
           } catch (_err) {}
         });
@@ -634,7 +651,7 @@ export default function PatientConsultationPage() {
   const startCall = async () => {
     if (selectedDoctor && !selectedDoctor.isAvailable) {
       setCallSignalStatus('rejected');
-      setCallSignalMessage(`${selectedDoctor.name || 'This doctor'} is offline right now. Choose a doctor marked Available.`);
+      setCallSignalMessage(`${selectedDoctor.name || 'This doctor'} is not available right now. Please choose a doctor marked Available.`);
       return;
     }
     hasEndedRef.current = false;
@@ -642,7 +659,7 @@ export default function PatientConsultationPage() {
     setScribeError('');
     setIsCreatingRoom(true);
     setCallSignalStatus('ringing');
-    setCallSignalMessage(`Ringing ${selectedDoctor?.name || 'attending physician'} via STOMP...`);
+    setCallSignalMessage(`Calling ${selectedDoctor?.name || 'the doctor'}...`);
 
     const fallbackRoomId = `TeleHealth${Date.now().toString(36)}`;
     let createdRoom = {
@@ -826,9 +843,11 @@ export default function PatientConsultationPage() {
         return {
           ...rx,
           medicine: substituteDrug,
-          dosage: '500mg',
-          frequency: 'OD',
-          instructions: '1 hour before food (Allergy Safe Alternative)',
+          // The substitute needs its own dose from the doctor; nothing is carried over or guessed.
+          dosage: '',
+          frequency: '',
+          duration: '',
+          instructions: '',
         };
       }
       return rx;
@@ -869,10 +888,10 @@ export default function PatientConsultationPage() {
     setMedFormError(null);
     const item = {
       medicine: newMedName.trim(),
-      dosage: newMedDose.trim() || '500mg',
+      dosage: newMedDose.trim(),
       frequency: newMedFreq,
-      duration: newMedDuration.trim() || '3 days',
-      instructions: newMedInstructions.trim() || 'After meals',
+      duration: newMedDuration.trim(),
+      instructions: newMedInstructions.trim(),
     };
     const check = normalizeRxCheck(item);
     if (!check.isValid) {
@@ -927,7 +946,7 @@ export default function PatientConsultationPage() {
         window.open(`${BACKEND_BASE_URL}/api/consultation/prescription/pdf/${cid}`, '_blank');
       }
     } catch (_e) {
-      alert('Could not compile PDF. Please verify backend service.');
+      alert('Your prescription could not be prepared. Please try again in a moment.');
     } finally {
       setPdfGenerating(false);
     }
@@ -971,51 +990,44 @@ export default function PatientConsultationPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       <Script src={JITSI_EXTERNAL_API_URL} strategy="afterInteractive" />
       <Header />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
         {/* Clean Page Header without banned kickers */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between pb-6 border-b border-slate-800 gap-4">
+        <div className="flex flex-col md:flex-row md:items-end justify-between pb-6 border-b border-slate-200 gap-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">
-              Telehealth Consultation Studio
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900">
+              Talk to a doctor
             </h1>
-            <p className="text-sm text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Encrypted WebRTC consultation room with automated AI clinical scribing, triage, and real-time drug allergy safety verification.
+            <p className="mt-3 max-w-2xl rounded-2xl border border-blue-300 bg-blue-50 px-5 py-4 text-lg text-blue-900 leading-relaxed">
+              <strong>What to do here:</strong> Follow the 3 steps below, from top to bottom. When you are ready, press the big blue button to start your video call.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Link
-              href="/doctor/queue"
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-2 border border-slate-800 transition"
-            >
-              <Stethoscope className="w-3.5 h-3.5 text-blue-400" />
-              Doctor Portal
-            </Link>
+          <div className="flex flex-wrap items-center gap-3">
             <Link
               href="/patient/records"
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-2 border border-slate-800 transition"
+              className="min-h-12 px-5 rounded-xl bg-white hover:bg-slate-100 text-lg font-semibold text-slate-900 flex items-center gap-2 border border-slate-300 transition"
             >
-              <FileText className="w-3.5 h-3.5 text-slate-400" />
-              Patient Records
+              <FileText className="w-5 h-5 text-blue-700" />
+              My records
             </Link>
           </div>
         </div>
 
         {/* Rejoin an unfinished call after a reload or a dropped connection */}
         {!callActive && resumableCall && (
-          <div role="status" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-5 py-4">
-            <p className="text-sm text-slate-100">
+          <div role="status" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-5 py-4">
+            <p className="text-lg text-slate-900">
               Your call with {resumableCall.doctorName || 'your doctor'} is still open.
             </p>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => rejoinCall()} data-agent-id="consult.btn.rejoin-saved" className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold">
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={() => rejoinCall()} data-agent-id="consult.btn.rejoin-saved" className="min-h-12 px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-lg font-semibold">
                 Rejoin call
               </button>
-              <button type="button" onClick={forgetCall} className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">
+              <button type="button" onClick={forgetCall} className="min-h-12 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 text-lg font-semibold">
                 Dismiss
               </button>
             </div>
@@ -1024,20 +1036,20 @@ export default function PatientConsultationPage() {
 
         {/* STAGE 1: Intake & Setup */}
         {!callActive && !scribeProcessing && !consultationResult && (
-          <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="mt-8 max-w-4xl mx-auto space-y-8">
             {/* Left 8 Cols: Doctors, Patient Intake & Dynamic Scenarios */}
-            <div className="lg:col-span-8 space-y-6">
+            <div className="space-y-8">
               {/* Doctor Selector */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <Stethoscope className="w-4 h-4 text-blue-400" />
-                    Select Attending Physician
+              <div className="bg-white border border-slate-200 rounded-2xl p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-3">
+                    <Stethoscope className="w-7 h-7 text-blue-700" />
+                    1. Choose a doctor
                   </h2>
-                  <span className="text-xs text-slate-400">Available via STOMP broker</span>
+                  <span className="text-lg text-slate-700">Tap a doctor who is &quot;Available&quot;</span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {doctors.map((doc) => {
                     const docSlug = toAgentSlug(doc.email || doc.name);
                     return (
@@ -1050,26 +1062,26 @@ export default function PatientConsultationPage() {
                       data-agent-action="select-doctor"
                       data-agent-risk="read"
                       data-agent-label={`Select ${doc.name}`}
-                      className={`text-left p-4 rounded-xl border transition ${
+                      className={`text-left p-5 rounded-2xl border-2 transition ${
                         selectedDoctor?.email === doc.email
-                          ? 'border-blue-500 bg-blue-500/10 text-white'
-                          : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700'
+                          ? 'border-blue-600 bg-blue-50 text-slate-900'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-slate-500'
                       }`}
                     >
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="font-semibold text-sm text-white">{doc.name}</span>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="font-bold text-xl text-slate-900">{doc.name}</span>
                         <span
-                          className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+                          className={`text-base font-semibold px-3 py-1 rounded-full border ${
                             doc.isAvailable
-                              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                              : 'bg-slate-800 text-slate-400 border-slate-700'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-slate-100 text-slate-700 border-slate-300'
                           }`}
                         >
                           {doc.isAvailable ? 'Available' : 'Busy'}
                         </span>
                       </div>
-                      <div className="text-xs text-blue-400 font-medium">{doc.specialty}</div>
-                      <div className="text-xs text-slate-400 mt-1">{doc.clinicName}</div>
+                      <div className="text-lg text-blue-800 font-semibold">{doc.specialty}</div>
+                      <div className="text-lg text-slate-700 mt-1">{doc.clinicName}</div>
                     </button>
                     );
                   })}
@@ -1077,48 +1089,53 @@ export default function PatientConsultationPage() {
               </div>
 
               {/* Patient Identity & Allergy Profile Card */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
-                <h2 className="text-sm font-semibold text-white flex items-center gap-2 mb-4">
-                  <User className="w-4 h-4 text-emerald-400" />
-                  Patient Profile & Known Allergy Verification
+              <div className="bg-white border border-slate-200 rounded-2xl p-6">
+                <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-3 mb-5">
+                  <User className="w-7 h-7 text-emerald-700" />
+                  2. Check your details and allergies
                 </h2>
 
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 text-lg">
                   <div className="sm:col-span-2">
-                    <label className="block text-slate-300 font-medium mb-1.5">Patient Full Name</label>
+                    <label htmlFor="consult-name" className="block text-lg text-slate-900 font-semibold mb-2">Your full name</label>
                     <input
+                      id="consult-name"
                       type="text"
                       value={patientName}
                       onChange={(e) => handleNameChange(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-xs"
-                      placeholder="Full name"
+                      className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-slate-900 placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600 text-lg"
+                      placeholder="For example: Ramesh Kumar"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-slate-300 font-medium mb-1.5">Mobile Phone (EHR Key)</label>
+                    <label htmlFor="consult-phone" className="block text-lg text-slate-900 font-semibold mb-2">Your phone number</label>
                     <input
+                      id="consult-phone"
                       type="text"
                       value={patientPhone}
                       onChange={(e) => setPatientPhone(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-xs font-mono"
+                      className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-slate-900 placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600 text-lg font-mono"
                       placeholder="10-digit mobile number"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-slate-300 font-medium mb-1.5">Age & Gender</label>
-                    <div className="flex gap-2">
+                    <span className="block text-lg text-slate-900 font-semibold mb-2">Your age and gender</span>
+                    <div className="flex gap-3">
                       <input
+                        aria-label="Your age"
+                        placeholder="Age"
                         type="text"
                         value={patientAge}
                         onChange={(e) => setPatientAge(e.target.value)}
-                        className="w-14 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2.5 text-white text-center text-xs"
+                        className="w-24 min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-slate-900 text-center text-lg"
                       />
                       <select
+                        aria-label="Your gender"
                         value={patientGender}
                         onChange={(e) => setPatientGender(e.target.value)}
-                        className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2.5 text-white text-xs focus:outline-none"
+                        className="flex-1 min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-slate-900 text-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                       >
                         <option value="Male">Male</option>
                         <option value="Female">Female</option>
@@ -1129,16 +1146,17 @@ export default function PatientConsultationPage() {
                 </div>
 
                 {/* Interactive Allergy Safety Profile */}
-                <div className="mt-5 pt-4 border-t border-slate-800/80">
-                  <label className="block text-xs font-medium text-slate-300 mb-2">
-                    Known Drug Allergies (Multi-Select · Module 3 Safety Cross-Check)
-                  </label>
-                  <div className="flex flex-wrap gap-2 mb-3">
+                <div className="mt-5 pt-4 border-t border-slate-200">
+                  <p className="block text-xl font-bold text-slate-900 mb-1">
+                    Allergy check
+                  </p>
+                  <p className="text-lg text-slate-700 mb-3">Tap every medicine you are allergic to. If none, tap &quot;No allergies&quot;.</p>
+                  <div className="flex flex-wrap gap-3 mb-4">
                     {[
-                      { label: 'Penicillin (Amoxicillin/Augmentin)', value: 'Penicillin' },
-                      { label: 'Sulfa Antibiotics', value: 'Sulfa' },
-                      { label: 'NSAIDs (Ibuprofen/Aspirin)', value: 'NSAIDs' },
-                      { label: 'No Known Allergies', value: 'None' },
+                      { label: 'Penicillin (Amoxicillin)', value: 'Penicillin' },
+                      { label: 'Sulfa antibiotics', value: 'Sulfa' },
+                      { label: 'Pain killers (Ibuprofen, Aspirin)', value: 'NSAIDs' },
+                      { label: 'No allergies', value: 'None' },
                     ].map((item) => {
                       const isSelected =
                         item.value === 'None'
@@ -1154,10 +1172,10 @@ export default function PatientConsultationPage() {
                           data-agent-action="toggle-allergy"
                           data-agent-risk="write"
                           data-agent-label={`Toggle allergy ${item.value}`}
-                          className={`text-xs px-3 py-1.5 rounded-lg border transition ${
+                          className={`min-h-12 text-lg px-5 py-2 rounded-xl border-2 transition ${
                             isSelected
-                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 font-medium'
-                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                              ? 'bg-amber-50 border-amber-600 text-amber-900 font-semibold'
+                              : 'bg-white border-slate-300 text-slate-800 hover:text-slate-900'
                           }`}
                         >
                           {item.label}
@@ -1166,8 +1184,10 @@ export default function PatientConsultationPage() {
                     })}
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <label htmlFor="consult-allergy-input" className="block text-lg text-slate-900 font-semibold mb-2">Another allergy (optional)</label>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                     <input
+                      id="consult-allergy-input"
                       type="text"
                       value={customAllergyInput}
                       onChange={(e) => setCustomAllergyInput(e.target.value)}
@@ -1181,8 +1201,8 @@ export default function PatientConsultationPage() {
                       data-agent-action="input-allergy"
                       data-agent-risk="read"
                       data-agent-label="Custom Drug Allergy Input"
-                      placeholder="Add custom allergy (e.g. Cephalosporins, Codeine)..."
-                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white text-xs placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                      placeholder="For example: Codeine"
+                      className="flex-1 min-h-12 bg-white border border-slate-300 rounded-xl px-4 py-2 text-slate-900 text-lg placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                     <button
                       type="button"
@@ -1191,28 +1211,27 @@ export default function PatientConsultationPage() {
                       data-agent-action="add-allergy"
                       data-agent-risk="write"
                       data-agent-label="Add Custom Allergy"
-                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 transition"
+                      className="min-h-12 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-lg font-semibold text-slate-900 border border-slate-300 transition"
                     >
-                      Add Allergy
+                      Add to list
                     </button>
                   </div>
-                  <div className="mt-2 text-[11px] text-slate-400">
-                    Active Profile: <span className="text-amber-300 font-medium">{allergies || 'None'}</span>
+                  <div className="mt-3 text-lg text-slate-700">
+                    Your allergies: <span className="text-amber-900 font-semibold">{allergies || 'None'}</span>
                   </div>
                 </div>
               </div>
 
               {/* Dynamic Clinical Scenario & Chief Complaint Presets */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-purple-400" />
-                    Clinical Presentation Scenarios
+              <div className="bg-white border border-slate-200 rounded-2xl p-6">
+                <div className="hidden" aria-hidden="true">
+                  <h2>
+                    <Activity className="w-4 h-4" />
+                    Visit type
                   </h2>
-                  <span className="text-xs text-slate-400">Select to test dynamic diagnosis & scribing</span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+                <div className="hidden">
                   {clinicalScenarios.map((sc) => (
                     <button
                       key={sc.id}
@@ -1225,105 +1244,98 @@ export default function PatientConsultationPage() {
                       data-agent-label={sc.title}
                       className={`text-left p-3.5 rounded-xl border transition ${
                         selectedScenario.id === sc.id
-                          ? 'border-purple-500/60 bg-purple-500/10 text-white'
-                          : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700'
+                          ? 'border-purple-300 bg-purple-50 text-slate-900'
+                          : 'border-slate-200 bg-white/90 text-slate-700 hover:border-slate-300'
                       }`}
                     >
-                      <div className="font-semibold text-xs text-white mb-1">{sc.title}</div>
-                      <div className="text-[11px] text-slate-400 leading-relaxed mb-1.5">{sc.summary}</div>
-                      <div className="text-[10px] text-purple-300/80 font-mono">Candidate Rx: {sc.prescriptionCandidate}</div>
+                      <div className="font-semibold text-base text-slate-900 mb-1">{sc.title}</div>
+                      <div className="text-base text-slate-700 leading-relaxed mb-1.5">{sc.summary}</div>
+                      <div className="text-base text-purple-700 font-mono">Candidate Rx: {sc.prescriptionCandidate}</div>
                     </button>
                   ))}
                 </div>
 
                 {/* Consultation Dialogue Live Preview / Scratchpad */}
-                <div className="pt-3 border-t border-slate-800/80">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                      <Edit3 className="w-3.5 h-3.5 text-slate-400" />
-                      Live Dialogue Transcript (Dynamic Scribe Input)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingTranscript(!isEditingTranscript)}
-                      className="text-xs text-blue-400 hover:text-blue-300 font-medium"
-                    >
-                      {isEditingTranscript ? 'Done Editing' : 'Customize Dialogue'}
-                    </button>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <label htmlFor="consult-notes" className="text-xl font-bold text-slate-900 flex items-center gap-2">
+                      <Edit3 className="w-6 h-6 text-slate-700" />
+                      Notes for the doctor (optional)
+                    </label>
                   </div>
+                  <p className="text-lg text-slate-700 mb-2">Write anything you want the doctor to know, such as how you feel or when it started.</p>
 
                   <textarea
+                    id="consult-notes"
                     rows={5}
                     value={activeTranscript}
                     onChange={(e) => {
                       setActiveTranscript(e.target.value);
                       setIsEditingTranscript(true);
                     }}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-200 font-mono leading-relaxed focus:outline-none focus:border-blue-500"
+                    className="w-full min-h-32 bg-white border border-slate-300 rounded-xl p-4 text-lg text-slate-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
               </div>
             </div>
 
             {/* Right 4 Cols: Launch Studio Summary */}
-            <div className="lg:col-span-4 space-y-6">
-              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6">
-                <div className="w-12 h-12 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 mb-4">
+            <div className="space-y-8">
+              <div className="bg-white border border-slate-200 rounded-2xl p-6">
+                <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-300 flex items-center justify-center text-blue-700 mb-4">
                   <Video className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">Ready for Consultation</h3>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Connecting <strong>{patientName}</strong> with <strong>{selectedDoctor?.name}</strong>.
+                <h3 className="text-2xl font-bold text-slate-900">3. Start your video call</h3>
+                <p className="text-lg text-slate-700 mt-2 leading-relaxed">
+                  You will talk to <strong>{selectedDoctor?.name || 'the doctor you chose'}</strong>{patientName ? <> as <strong>{patientName}</strong></> : null}. Please allow your camera and microphone if your phone or computer asks.
                 </p>
 
-                <div className="my-6 space-y-2.5 text-xs text-slate-300">
+                <div className="my-6 space-y-3 text-lg text-slate-700">
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>STOMP Broker Signaling Ready</span>
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0" />
+                    <span>Doctor connection is ready</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>Dual-Track 44.1 kHz Web Audio Active</span>
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0" />
+                    <span>Your voice will be recorded for your visit notes</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>Gemini Medical Scribe Enabled</span>
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0" />
+                    <span>Visit notes will be written for you</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>Real-Time Drug Allergy Safety Engine Active</span>
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0" />
+                    <span>Allergy check is on</span>
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs mb-6">
-                  <div className="text-slate-400 mb-1">Active Scenario:</div>
-                  <div className="text-white font-semibold">{selectedScenario.title}</div>
-                  <div className="text-slate-400 mt-2">Patient Allergies:</div>
-                  <div className="text-amber-400 font-medium">{allergies || 'Not provided yet'}</div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-lg mb-6">
+                  <div className="text-slate-700">Your allergies:</div>
+                  <div className="text-amber-900 font-semibold">{allergies || 'Not provided yet'}</div>
                 </div>
 
                 {isEmergency && (
-                  <div className="mb-4 p-3.5 rounded-xl bg-rose-950/90 border border-rose-500/60 text-rose-100 text-xs space-y-2">
-                    <div className="font-bold text-rose-200 flex items-center gap-1.5">
-                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                      Emergency Triage Active — Standard Booking Disabled
+                  <div className="mb-4 p-5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-lg space-y-3">
+                    <div className="font-bold text-xl text-rose-900 flex items-center gap-2">
+                      <AlertTriangle className="w-6 h-6 text-rose-700 shrink-0" />
+                      This may be an emergency
                     </div>
-                    <p className="text-[11px] text-rose-200/90">
-                      Red-flag symptoms were detected in AI Triage Chat. Call emergency services (108 / 112) immediately.
+                    <p className="text-lg text-rose-900">
+                      Your earlier answers sounded serious. Please call 108 or 112 right now.
                     </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
                       <a
                         href="tel:108"
-                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
+                        className="min-h-12 inline-flex items-center px-5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-lg"
                       >
                         Call 108
                       </a>
                       <button
                         type="button"
                         onClick={clearEmergencyFlag}
-                        className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px]"
+                        className="min-h-12 px-5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 text-lg font-semibold"
                       >
-                        Dismiss Emergency Hold
+                        I am fine, continue
                       </button>
                     </div>
                   </div>
@@ -1337,23 +1349,23 @@ export default function PatientConsultationPage() {
                   data-agent-action="start-call"
                   data-agent-risk="write"
                   data-agent-label="Launch Live Jitsi Consultation"
-                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+                  className="w-full min-h-14 py-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-xl transition flex items-center justify-center gap-3 disabled:opacity-60"
                 >
                   {isCreatingRoom ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Initializing Jitsi WebRTC Room...
+                      <Loader2 className="w-6 h-6 animate-spin" />
+                      Getting your video call ready...
                     </>
                   ) : (
                     <>
-                      <Video className="w-4 h-4" />
-                      Launch Live Jitsi Consultation
+                      <Video className="w-6 h-6" />
+                      Start video call
                     </>
                   )}
                 </button>
                 {selectedDoctor && !selectedDoctor.isAvailable && (
-                  <p role="status" className="mt-3 text-xs text-amber-300">
-                    {selectedDoctor.name} is offline. Pick a doctor marked Available, or ask them to open Doctor Hub and switch on Available.
+                  <p role="status" className="mt-4 text-lg text-amber-900 rounded-xl bg-amber-50 border border-amber-300 p-4">
+                    {selectedDoctor.name} is not available right now. Please go back to step 1 and choose a doctor marked &quot;Available&quot;.
                   </p>
                 )}
               </div>
@@ -1363,20 +1375,20 @@ export default function PatientConsultationPage() {
 
         {/* STAGE 2: Real Jitsi Meet Video Consultation Room */}
         {callActive && (
-          <div className="mt-6 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-2xl">
+          <div className="mt-6 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col ">
             {/* Room Header Bar */}
-            <div className="px-6 py-4 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4">
+            <div className="px-6 py-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="w-3 h-3 rounded-full bg-emerald-600 animate-pulse" />
                 <div>
-                  <div className="text-sm font-semibold text-white flex items-center gap-2">
-                    Consultation with {selectedDoctor?.name}
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                      Live Jitsi WebRTC: {roomData?.roomId || 'Connecting...'}
+                  <div className="text-xl font-bold text-slate-900 flex flex-wrap items-center gap-2">
+                    Video call with {selectedDoctor?.name}
+                    <span className="text-base px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300">
+                      {roomData?.roomId ? 'Call is live' : 'Connecting...'}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-400">
-                    Patient: {patientName} (Ph: {patientPhone}) · Recorded Allergy: {allergies || 'None'}
+                  <div className="text-lg text-slate-700">
+                    {patientName} · Phone: {patientPhone} · Allergies: {allergies || 'None'}
                   </div>
                 </div>
               </div>
@@ -1385,15 +1397,15 @@ export default function PatientConsultationPage() {
               <div className="flex flex-wrap items-center gap-3">
                 {callSignalStatus && (
                   <div
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 ${
+                    className={`px-4 py-2 rounded-xl border text-lg font-medium flex items-center gap-2 ${
                       callSignalStatus === 'accepted'
-                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                         : callSignalStatus === 'rejected'
-                        ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-                        : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                        ? 'bg-rose-50 border-rose-300 text-rose-900'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
                     }`}
                   >
-                    <Radio className="w-3.5 h-3.5 animate-pulse" />
+                    <Radio className="w-5 h-5 animate-pulse" />
                     <span>{callSignalMessage || `Status: ${callSignalStatus}`}</span>
                   </div>
                 )}
@@ -1411,15 +1423,15 @@ export default function PatientConsultationPage() {
                   data-agent-action="open-fullscreen"
                   data-agent-risk="read"
                   data-agent-label="Open Fullscreen Studio"
-                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-slate-700 flex items-center gap-1.5 transition"
-                  title="Open live call in dedicated fullscreen window"
+                  className="min-h-12 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-lg font-semibold text-slate-900 border border-slate-300 flex items-center gap-2 transition"
+                  title="Open the video call in a bigger window"
                 >
-                  <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Open Fullscreen Studio</span>
+                  <ExternalLink className="w-5 h-5 text-blue-700" />
+                  <span>Open bigger window</span>
                 </button>
 
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-400">
-                  <Clock className="w-3.5 h-3.5" />
+                <div className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-50 border border-slate-200 text-lg font-mono text-emerald-800">
+                  <Clock className="w-5 h-5" />
                   <span>{formatTimer(callDuration)}</span>
                 </div>
               </div>
@@ -1433,27 +1445,27 @@ export default function PatientConsultationPage() {
                 style={{ minHeight: '540px' }}
               />
               {callLeft && (
-                <div role="dialog" aria-label="You left the call" className="absolute inset-0 flex items-center justify-center bg-slate-950/90 p-6">
+                <div role="dialog" aria-label="You left the call" className="absolute inset-0 flex items-center justify-center bg-white/90 p-6">
                   <div className="max-w-md text-center">
-                    <h3 className="text-lg font-semibold text-white">You are out of the call</h3>
-                    <p className="mt-2 text-sm text-slate-300">
-                      The room is still open for {selectedDoctor?.name || 'your doctor'}. Rejoin to carry on, or finish to create the visit note.
+                    <h3 className="text-2xl font-bold text-slate-900">You are out of the call</h3>
+                    <p className="mt-2 text-lg text-slate-700">
+                      The room is still open for {selectedDoctor?.name || 'your doctor'}. Rejoin to carry on, or finish the visit to get your notes.
                     </p>
                     <div className="mt-5 flex flex-wrap justify-center gap-3">
                       <button
                         type="button"
                         onClick={() => { setCallLeft(false); setJitsiSession((n) => n + 1); }}
                         data-agent-id="consult.btn.rejoin"
-                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold"
+                        className="min-h-12 px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-lg font-semibold"
                       >
                         Rejoin call
                       </button>
                       <button
                         type="button"
                         onClick={endCallAndScribe}
-                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-sm font-semibold"
+                        className="min-h-12 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 text-lg font-semibold"
                       >
-                        Finish consultation
+                        Finish visit
                       </button>
                     </div>
                   </div>
@@ -1462,10 +1474,10 @@ export default function PatientConsultationPage() {
             </div>
 
             {/* Bottom Call Controls & Ambient Scribing End Action */}
-            <div className="px-6 py-4 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="font-medium">Dual-Track Web Audio Active (Web Audio API 44.1 kHz)</span>
+            <div className="px-6 py-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-2 text-lg text-slate-700">
+                <span className="w-3 h-3 rounded-full bg-emerald-600 animate-pulse" />
+                <span className="font-medium">Your voice is being recorded for your visit notes</span>
               </div>
 
               <button
@@ -1475,10 +1487,10 @@ export default function PatientConsultationPage() {
                 data-agent-action="end-call"
                 data-agent-risk="write"
                 data-agent-label="Complete Consultation and Process AI Scribe"
-                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs flex items-center gap-2 transition shadow-sm"
+                className="min-h-12 px-6 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-lg flex items-center gap-2 transition"
               >
-                <PhoneOff className="w-4 h-4" />
-                <span>Complete Consultation & Process AI Scribe</span>
+                <PhoneOff className="w-5 h-5" />
+                <span>End call and get my notes</span>
               </button>
             </div>
           </div>
@@ -1486,27 +1498,27 @@ export default function PatientConsultationPage() {
 
         {/* STAGE 3: Scribe Processing State */}
         {scribeProcessing && (
-          <div className="mt-12 text-center py-16 bg-slate-900/90 border border-slate-800 rounded-2xl p-8 max-w-xl mx-auto">
-            <div className="w-14 h-14 rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 mx-auto mb-4 animate-spin">
+          <div className="mt-12 text-center py-16 bg-white border border-slate-200 rounded-2xl p-8 max-w-xl mx-auto">
+            <div className="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-300 flex items-center justify-center text-blue-700 mx-auto mb-4 animate-spin">
               <Sparkles className="w-7 h-7" />
             </div>
-            <h3 className="text-lg font-bold text-white">Sending your audio</h3>
-            <p className="text-xs text-slate-400 mt-2 max-w-md mx-auto leading-relaxed">
+            <h3 className="text-2xl font-bold text-slate-900">Sending your audio</h3>
+            <p className="text-lg text-slate-700 mt-2 max-w-md mx-auto leading-relaxed">
               Your voice goes to the doctor's notes. Please keep this page open for a moment.
             </p>
           </div>
         )}
 
         {audioSentToDoctor && !scribeProcessing && !consultationResult && (
-          <div role="status" className="mt-8 max-w-xl mx-auto p-4 rounded-xl bg-slate-900 border border-emerald-500/40 text-emerald-200 text-sm leading-relaxed">
-            <div className="font-semibold text-white mb-1">Thank you</div>
+          <div role="status" className="mt-8 max-w-xl mx-auto p-5 rounded-2xl bg-white border border-emerald-300 text-emerald-900 text-lg leading-relaxed">
+            <div className="font-semibold text-slate-900 mb-1">Thank you</div>
             Your audio was sent to the doctor's notes.
           </div>
         )}
 
         {scribeError && !scribeProcessing && !consultationResult && (
-          <div role="alert" className="mt-8 max-w-xl mx-auto p-4 rounded-xl bg-slate-900 border border-rose-500/60 text-rose-200 text-sm leading-relaxed">
-            <div className="font-semibold text-white mb-1">The note could not be created</div>
+          <div role="alert" className="mt-8 max-w-xl mx-auto p-5 rounded-2xl bg-white border border-rose-300 text-rose-900 text-lg leading-relaxed">
+            <div className="font-semibold text-slate-900 mb-1">The note could not be created</div>
             {scribeError}
           </div>
         )}
@@ -1514,30 +1526,30 @@ export default function PatientConsultationPage() {
         {/* STAGE 4: Consultation Completed - AI Clinical Note & Safety Engine */}
         {consultationResult && (
           <div className="mt-8 space-y-6">
-            <div className="p-6 bg-slate-900/90 border border-slate-800 rounded-2xl">
+            <div className="p-6 bg-white border border-slate-200 rounded-2xl">
               {/* Header Status */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-300 flex items-center justify-center text-emerald-700">
                     <CheckCircle2 className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-white">Consultation Scribed & Saved</h3>
-                    <p className="text-xs text-slate-400">
-                      Patient: {patientName} · Attending: {selectedDoctor?.name}
+                    <h3 className="text-2xl font-bold text-slate-900">Your visit is saved</h3>
+                    <p className="text-lg text-slate-700">
+                      {patientName} · Doctor: {selectedDoctor?.name}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-xs text-slate-400">Triage Classification:</span>
+                  <span className="text-lg text-slate-700">How urgent:</span>
                   <span
-                    className={`text-xs font-bold px-3 py-1 rounded-full border ${
+                    className={`text-lg font-bold px-3 py-1 rounded-full border ${
                       consultationResult.triage?.severity === 'High' || consultationResult.triage?.severity === 'Critical'
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                        ? 'bg-rose-50 text-rose-800 border-rose-300'
                         : consultationResult.triage?.severity === 'Medium'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-300'
                     }`}
                   >
                     {consultationResult.triage?.severity || 'Medium'} Urgency
@@ -1547,30 +1559,30 @@ export default function PatientConsultationPage() {
 
               {/* Module 3 SAFETY ALERT: Drug-Allergy Conflict Detection */}
               {consultationResult.allergyAnalysis?.hasConflict && (
-                <div className="mt-6 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200">
+                <div className="mt-6 p-4 rounded-xl bg-rose-50 border border-rose-300 text-rose-800">
                   <div className="flex items-start gap-3">
-                    <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
                     <div className="flex-1">
-                      <div className="text-xs font-bold text-rose-300 uppercase tracking-wide">
-                        Module 3 Clinical Safety Engine Alert: Allergy Conflict Detected
+                      <div className="text-xl font-bold text-rose-900">
+                        Allergy warning: please talk to your doctor before taking this medicine
                       </div>
                       {consultationResult.allergyAnalysis.conflicts.map((conflict, cIdx) => (
-                        <div key={cIdx} className="mt-2 text-xs text-rose-200 leading-relaxed">
+                        <div key={cIdx} className="mt-2 text-lg text-rose-900 leading-relaxed">
                           <p>
                             <strong>Prescribed Medication &quot;{conflict.drug}&quot;</strong> conflicts with patient&apos;s recorded allergy to <strong>{conflict.allergyMatch}</strong> ({conflict.risk} Risk).
                           </p>
-                          <p className="text-[11px] text-rose-300 mt-1">{conflict.reason}</p>
+                          <p className="text-lg text-rose-900 mt-1">{conflict.reason}</p>
 
                           {conflict.recommendedAlternatives && conflict.recommendedAlternatives.length > 0 && (
-                            <div className="mt-3 flex items-center gap-2">
-                              <span className="text-xs text-slate-300">Recommended Alternative:</span>
+                            <div className="mt-3 flex flex-wrap items-center gap-3">
+                              <span className="text-lg text-slate-800">Safer choice:</span>
                               <button
                                 type="button"
                                 onClick={() => handleApplySubstitute(conflict.drug, conflict.recommendedAlternatives[0])}
-                                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs flex items-center gap-1.5 transition"
+                                className="min-h-12 px-5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-lg flex items-center gap-2 transition"
                               >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                1-Click Substitute: Switch to {conflict.recommendedAlternatives[0]}
+                                <CheckCircle2 className="w-5 h-5" />
+                                Switch to {conflict.recommendedAlternatives[0]}
                               </button>
                             </div>
                           )}
@@ -1583,34 +1595,34 @@ export default function PatientConsultationPage() {
 
               {/* Clinical Entities Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
-                  <div className="text-xs text-slate-400 font-medium mb-1">Primary Diagnosis</div>
-                  <div className="text-sm font-semibold text-white">
-                    {consultationResult.clinicalData?.diagnosis?.[0] || 'Clinical Evaluation'}
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-lg text-slate-700 font-semibold mb-1">What the doctor found</div>
+                  <div className="text-xl font-bold text-slate-900">
+                    {consultationResult.clinicalData?.diagnosis?.[0] || 'Not recorded'}
                   </div>
-                  <div className="mt-2 text-[11px] text-slate-400">
-                    Symptoms: {consultationResult.clinicalData?.symptoms?.join(', ') || 'N/A'}
+                  <div className="mt-2 text-lg text-slate-700">
+                    Symptoms: {consultationResult.clinicalData?.symptoms?.join(', ') || 'Not recorded'}
                   </div>
                 </div>
 
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
-                  <div className="text-xs text-slate-400 font-medium mb-1">Normalized Vitals</div>
-                  <div className="text-xs font-mono text-emerald-400 space-y-1">
-                    <div>BP: {consultationResult.clinicalData?.vitals?.bloodPressure || '120/80 mmHg'}</div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-lg text-slate-700 font-semibold mb-1">Your body readings</div>
+                  <div className="text-lg text-emerald-800 space-y-1">
+                    <div>Blood pressure: {consultationResult.clinicalData?.vitals?.bloodPressure || 'Not recorded'}</div>
                     <div>
-                      Temp: {consultationResult.clinicalData?.vitals?.temperature || '98.6°F'} | SpO2: {consultationResult.clinicalData?.vitals?.spo2 || '98%'}
+                      Temperature: {consultationResult.clinicalData?.vitals?.temperature || 'Not recorded'} | Oxygen: {consultationResult.clinicalData?.vitals?.spo2 || 'Not recorded'}
                     </div>
-                    <div>Pulse: {consultationResult.clinicalData?.vitals?.pulse || '76 bpm'}</div>
+                    <div>Pulse: {consultationResult.clinicalData?.vitals?.pulse || 'Not recorded'}</div>
                   </div>
                 </div>
 
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800">
-                  <div className="text-xs text-slate-400 font-medium mb-1">Triage Rationale & Urgency</div>
-                  <div className="text-xs text-slate-300 leading-relaxed">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-lg text-slate-700 font-semibold mb-1">Why this urgency</div>
+                  <div className="text-lg text-slate-700 leading-relaxed">
                     {consultationResult.triage?.rationale || 'Standard clinical review with reassuring vitals.'}
                   </div>
-                  <div className="mt-2 text-[11px] text-blue-400 font-medium">
-                    Recommended Window: {consultationResult.triage?.recommendedUrgencyHours || 24} hours
+                  <div className="mt-2 text-lg text-blue-800 font-semibold">
+                    See a doctor within: {consultationResult.triage?.recommendedUrgencyHours || 24} hours
                   </div>
                 </div>
               </div>
@@ -1618,49 +1630,49 @@ export default function PatientConsultationPage() {
               {/* Prescribed Medications Table with In-Place Editing */}
               <div className="mt-6">
                 <div className="flex items-center justify-between mb-2">
-                  <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                    Prescribed Medications ({consultationResult.clinicalData?.prescription?.length || 0})
+                  <h4 className="text-xl font-bold text-slate-900">
+                    Your medicines ({consultationResult.clinicalData?.prescription?.length || 0})
                   </h4>
                   <button
                     type="button"
                     onClick={() => setShowAddMedForm(!showAddMedForm)}
-                    className="text-xs text-blue-400 hover:text-blue-300 font-medium flex items-center gap-1"
+                    className="min-h-12 px-4 text-lg text-blue-800 hover:text-blue-900 font-semibold flex items-center gap-2"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    {showAddMedForm ? 'Cancel' : 'Add Medication'}
+                    <Plus className="w-5 h-5" />
+                    {showAddMedForm ? 'Cancel' : 'Add a medicine'}
                   </button>
                 </div>
 
                 {/* Add Medication Form */}
                 {showAddMedForm && (
-                  <div className="p-4 mb-3 rounded-xl bg-slate-950 border border-slate-800 space-y-3 text-xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                  <div className="p-5 mb-3 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-lg">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div>
-                        <label className="block text-slate-400 mb-1">Drug Name</label>
+                        <label className="block text-slate-900 font-semibold mb-1">Medicine name</label>
                         <input
                           type="text"
                           value={newMedName}
                           onChange={(e) => setNewMedName(e.target.value)}
                           placeholder="e.g. Paracetamol"
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                          className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 text-lg"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">Dosage</label>
+                        <label className="block text-slate-900 font-semibold mb-1">How much</label>
                         <input
                           type="text"
                           value={newMedDose}
                           onChange={(e) => setNewMedDose(e.target.value)}
                           placeholder="650mg"
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                          className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 text-lg"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">Frequency</label>
+                        <label className="block text-slate-900 font-semibold mb-1">How often</label>
                         <select
                           value={newMedFreq}
                           onChange={(e) => setNewMedFreq(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                          className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 text-lg"
                         >
                           {freqOptions.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -1670,87 +1682,88 @@ export default function PatientConsultationPage() {
                         </select>
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">Duration</label>
+                        <label className="block text-slate-900 font-semibold mb-1">For how long</label>
                         <input
                           type="text"
                           value={newMedDuration}
                           onChange={(e) => setNewMedDuration(e.target.value)}
                           placeholder="3 days"
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                          className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 text-lg"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">Instructions</label>
+                        <label className="block text-slate-900 font-semibold mb-1">How to take it</label>
                         <input
                           type="text"
                           value={newMedInstructions}
                           onChange={(e) => setNewMedInstructions(e.target.value)}
-                          className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                          className="w-full min-h-12 bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 text-lg"
                         />
                       </div>
                       <div className="flex items-end">
                         <button
                           type="button"
                           onClick={handleAddMedication}
-                          className="w-full py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs transition"
+                          className="w-full min-h-12 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold text-lg transition"
                         >
-                          Insert
+                          Add medicine
                         </button>
                       </div>
                     </div>
                     {medFormError && (
-                      <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2 flex items-center gap-2">
-                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <div className="text-lg text-rose-900 bg-rose-50 border border-rose-300 rounded-xl px-4 py-3 flex items-center gap-2">
+                        <AlertTriangle className="w-5 h-5 text-rose-700 shrink-0" />
                         <span>{medFormError}</span>
                       </div>
                     )}
                   </div>
                 )}
 
-                <div className="border border-slate-800 rounded-xl overflow-x-auto bg-slate-950">
-                  <table className="w-full text-left text-xs min-w-[640px]">
-                    <thead className="bg-slate-900 border-b border-slate-800 text-slate-400">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto bg-slate-50">
+                  <table className="w-full text-left text-lg min-w-[640px]">
+                    <thead className="bg-white border-b border-slate-200 text-slate-700">
                       <tr>
                         <th className="p-3">Medicine</th>
-                        <th className="p-3">Dosage</th>
-                        <th className="p-3">Frequency</th>
+                        <th className="p-3">How much</th>
+                        <th className="p-3">How often</th>
                         <th className="p-3">Duration</th>
-                        <th className="p-3">Instructions</th>
-                        <th className="p-3 text-right">Action</th>
+                        <th className="p-3">How to take it</th>
+                        <th className="p-3 text-right">Remove</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800 text-slate-200">
+                    <tbody className="divide-y divide-slate-200 text-slate-900">
                       {consultationResult.clinicalData?.prescription?.map((rx, idx) => {
                         const rowCheck = normalizeRxCheck(rx);
                         return (
-                          <tr key={idx} className="hover:bg-slate-900/40">
-                            <td className="p-3 font-medium text-white">
-                              <div className="flex flex-wrap items-center gap-1.5">
+                          <tr key={idx} className="hover:bg-white">
+                            <td className="p-3 font-medium text-slate-900">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span>{rx.medicine}</span>
                                 {rowCheck.isScheduleX && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-semibold">
-                                    Schedule X Restricted
+                                  <span className="text-base px-2 py-1 rounded bg-rose-50 text-rose-900 border border-rose-300 font-semibold">
+                                    Restricted medicine
                                   </span>
                                 )}
                                 {!rowCheck.isValid && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                  <span className="text-base px-2 py-1 rounded bg-amber-50 text-amber-900 border border-amber-300">
                                     {rowCheck.errors[0]}
                                   </span>
                                 )}
                               </div>
                             </td>
                             <td className="p-3">{rx.dosage}</td>
-                            <td className="p-3 text-blue-400">{rx.frequency}</td>
+                            <td className="p-3 text-blue-800">{rx.frequency}</td>
                             <td className="p-3">{rx.duration}</td>
-                            <td className="p-3 text-slate-400">{rx.instructions}</td>
+                            <td className="p-3 text-slate-700">{rx.instructions}</td>
                             <td className="p-3 text-right">
                               <button
                                 type="button"
                                 onClick={() => handleRemoveMedication(idx)}
-                                className="text-slate-500 hover:text-rose-400 transition"
-                                title="Delete Item"
+                                className="min-h-12 px-4 inline-flex items-center gap-2 rounded-xl border border-slate-300 text-rose-800 hover:bg-rose-50 font-semibold transition"
+                                title="Remove this medicine"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-5 h-5" />
+                                Remove
                               </button>
                             </td>
                           </tr>
@@ -1762,16 +1775,16 @@ export default function PatientConsultationPage() {
               </div>
 
               {/* Action Buttons: PDF Download & Reset */}
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-slate-800">
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => {
                     setConsultationResult(null);
                     setCallActive(false);
                   }}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 transition"
+                  className="min-h-12 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-lg font-semibold text-slate-900 transition"
                 >
-                  Start Another Consultation
+                  Talk to a doctor again
                 </button>
 
                 <div className="flex items-center gap-3">
@@ -1783,10 +1796,10 @@ export default function PatientConsultationPage() {
                     data-agent-action="download-pdf"
                     data-agent-risk="read"
                     data-agent-label="Download Official Prescription PDF"
-                    className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-xs shadow-sm flex items-center gap-2 transition"
+                    className="min-h-12 px-6 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold text-lg flex items-center gap-2 transition"
                   >
-                    <Download className="w-4 h-4" />
-                    {pdfGenerating ? 'Generating Official PDF...' : 'Download Official Prescription (PDF)'}
+                    <Download className="w-5 h-5" />
+                    {pdfGenerating ? 'Preparing your prescription...' : 'Download prescription'}
                   </button>
                 </div>
               </div>
