@@ -47,6 +47,15 @@ async function names(role) {
   np = buildDeterministicPlan({ message: 'find a pharmacy near me', route: '/', effectiveRole: 'patient', auth: pAuth });
   assert.strictEqual(np.steps.length, 0, 'no pincode: asks instead of guessing');
   assert(/pincode/.test(np.infoNote));
+  for (const q of ['so which all doctors are avaiable currently?', 'which doctors are available now', 'is any physician online']) {
+    const dp = buildDeterministicPlan({ message: q, route: '/patient/pharmacies', effectiveRole: 'patient', auth: pAuth, vacpCapabilities: { actions: [], entities: [] } });
+    assert.strictEqual(dp.steps[0]?.name, 'list_available_doctors', `"${q}" should list doctors, got ${dp.steps[0]?.name}`);
+  }
+  const unknown = buildDeterministicPlan({ message: 'blah blah', route: '/', effectiveRole: 'patient', auth: pAuth, vacpCapabilities: { actions: [], entities: [] } });
+  assert.strictEqual(unknown.steps.length, 0, 'unrecognised questions get help text, not a technical capabilities dump');
+  assert(/doctors are available/.test(unknown.infoNote));
+  console.log('  ok  doctor questions match plurals and typos; unknown questions get helpful guidance');
+
   const locTools = [{ name: 'ui_get_user_location', risk: 'read' }];
   np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, uiTools: locTools });
   assert.strictEqual(np.steps[0].name, 'ui_get_user_location', 'asks the browser for the location');

@@ -675,7 +675,8 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     return { steps };
   }
 
-  if (/\b(doctor|priya|arjun|available|specialist|select\s+dr)\b/i.test(q)) {
+  // Tolerant of plurals and typos ('doctors', 'avaiable', 'availble').
+  if (/\b(doctors?|docs?|physicians?|specialists?|priya|arjun|ava[a-z]*|select\s+dr)\b/i.test(q) && !/\b(pharmac\w*|medicines?|stock)\b/i.test(q)) {
     const steps = [{ kind: 'mcp', name: 'list_available_doctors', args: {} }];
     if (uiToolMap.has('ui_select_doctor')) {
       steps.push({
@@ -722,10 +723,16 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     };
   }
 
-  // Fallback for general queries
+  // Fallback for general queries: a helpful reply for the person's role, not a technical dump.
   if (vacpCapabilities) {
+    const HELP = {
+      patient: 'I can show which doctors are available now, find pharmacies near you, answer health questions, and open your records. For example, try "Which doctors are available?" or "Pharmacies near me".',
+      doctor: 'I can show your waiting patients, check a prescription for allergy problems, and open a patient\'s records. For example, try "Check amoxicillin 500mg for allergies".',
+      pharmacist: 'I can show disease alerts in your area, tell you which medicines are running low, and help you restock. For example, try "What is running low?" or "Show health alerts".',
+    };
     return {
-      steps: [{ kind: 'mcp', name: 'vacp_capabilities', args: { route, role: effectiveRole } }],
+      steps: [],
+      infoNote: HELP[effectiveRole] || 'I can show which doctors are available, find pharmacies near you and answer health questions. What would you like to know?',
     };
   }
 
