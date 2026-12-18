@@ -43,7 +43,12 @@ async function names(role) {
   assert.strictEqual(np.steps[0].name, 'find_nearby_pharmacies');
   assert.strictEqual(np.steps[0].args.pincode, '560038');
   np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, profilePincode: '580030' });
-  assert.strictEqual(np.steps[0].args.pincode, '580030', 'uses the saved pincode');
+  assert.strictEqual(np.steps[0].args.pincode, '580030', 'uses the saved pincode when the browser cannot give a location');
+  assert(/580030/.test(np.infoNote), 'tells the person which saved pincode was used');
+  np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, profilePincode: '560001', uiTools: [{ name: 'ui_get_user_location', risk: 'read' }] });
+  assert.strictEqual(np.steps[0].name, 'ui_get_user_location', 'asks for the current location before using a saved pincode');
+  np = buildDeterministicPlan({ message: 'what are my nearest pharamcies', route: '/', effectiveRole: 'patient', auth: pAuth, profilePincode: '560001', uiTools: [{ name: 'ui_get_user_location', risk: 'read' }], locationFailed: true });
+  assert.strictEqual(np.steps[0].args.pincode, '560001', 'after a declined location it falls back to the saved pincode');
   np = buildDeterministicPlan({ message: 'find a pharmacy near me', route: '/', effectiveRole: 'patient', auth: pAuth });
   assert.strictEqual(np.steps.length, 0, 'no pincode: asks instead of guessing');
   assert(/pincode/.test(np.infoNote));

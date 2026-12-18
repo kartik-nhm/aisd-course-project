@@ -334,7 +334,7 @@ const ROLE_HELP = {
 };
 const plainHelp = (role) => ROLE_HELP[role] || 'I can show which doctors are available, find pharmacies near you and answer health questions. What would you like to know?';
 
-function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null, profilePincode = '', sharedLocation = null }) {
+function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools = [], vacpCapabilities = null, vacpState = null, profilePincode = '', sharedLocation = null, locationFailed = false }) {
   const q = String(message || '').trim();
   const qLower = q.toLowerCase();
   const uiToolMap = new Map((Array.isArray(uiTools) ? uiTools : []).map((t) => [t.name, t]));
@@ -387,10 +387,9 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     if (sharedLocation) {
       return { authoritative: true, steps: [{ kind: 'mcp', name: 'find_nearby_pharmacies', args: { lat: sharedLocation.lat, lng: sharedLocation.lng, ...extra } }] };
     }
-    if (profilePincode) {
-      return { authoritative: true, steps: [{ kind: 'mcp', name: 'find_nearby_pharmacies', args: { pincode: profilePincode, ...extra } }] };
-    }
-    if (uiToolMap.has('ui_get_user_location')) {
+    // "Nearest" means near where the person is now, so ask the browser for the location first
+    // (unless they already declined). A saved pincode can be old or belong to a demo record.
+    if (uiToolMap.has('ui_get_user_location') && !locationFailed) {
       return {
         authoritative: true,
         steps: [{
@@ -400,6 +399,13 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
           description: 'Ask your browser for your location to find the nearest pharmacies',
         }],
         infoNote: 'Your browser will ask to share your location. Allow it and I will list the closest pharmacies, or tell me your 6-digit pincode instead.',
+      };
+    }
+    if (profilePincode) {
+      return {
+        authoritative: true,
+        steps: [{ kind: 'mcp', name: 'find_nearby_pharmacies', args: { pincode: profilePincode, ...extra } }],
+        infoNote: `I used the pincode saved on your profile (${profilePincode}). If you are somewhere else, tell me your pincode, for example "pharmacies near 560038", or allow location when asked.`,
       };
     }
     return {
@@ -845,6 +851,7 @@ router.post('/stream', async (req, res) => {
     vacpState = null,
     sessionId = '',
     clientLocation = null,
+    clientLocationFailed = false,
   } = req.body || {};
   // Coordinates the user just shared from their browser (only used for this request).
   const lat = Number(clientLocation?.lat);
@@ -894,6 +901,7 @@ router.post('/stream', async (req, res) => {
     vacpState,
     profilePincode,
     sharedLocation,
+    locationFailed: Boolean(clientLocationFailed),
   });
 
   if (deterministic.unauthorized) {

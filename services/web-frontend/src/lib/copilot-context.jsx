@@ -773,6 +773,8 @@ export function CopilotProvider({ children }) {
             history: historySnapshot,
             // Sent only when the user just shared their location for this request.
             ...(sendOptions.location ? { clientLocation: sendOptions.location } : {}),
+            // The user already declined or could not share a location: do not ask the browser again.
+            ...(sendOptions.locationFailed ? { clientLocationFailed: true } : {}),
             vacpCapabilities: vacp.getCapabilities(),
             vacpState: vacp.getState(),
             uiTools: Array.from(toolRegistryRef.current.values()).map((t) => ({
@@ -877,7 +879,8 @@ export function CopilotProvider({ children }) {
       handler: async ({ resendMessage = '' } = {}) => {
         const insecure = typeof window !== 'undefined' && window.isSecureContext === false;
         if (insecure || typeof navigator === 'undefined' || !navigator.geolocation) {
-          appendAssistantNotice('Your browser does not allow location on this address. Tell me your 6-digit pincode instead, for example "pharmacies near 560038".');
+          // Fall back at once to the pincode saved on the profile (the answer says which one it used).
+          if (resendMessage) pendingResendRef.current = { text: resendMessage, location: null, failed: true };
           return { ok: false, error: 'LOCATION_UNAVAILABLE' };
         }
         try {
@@ -892,11 +895,7 @@ export function CopilotProvider({ children }) {
           return { ok: true, located: true };
         } catch (err) {
           const denied = err && err.code === 1;
-          appendAssistantNotice(
-            denied
-              ? 'Location was not shared. Tell me your 6-digit pincode instead, for example "pharmacies near 560038".'
-              : 'Could not get your location. Tell me your 6-digit pincode instead, for example "pharmacies near 560038".'
-          );
+          if (resendMessage) pendingResendRef.current = { text: resendMessage, location: null, failed: true };
           return { ok: false, error: denied ? 'LOCATION_DENIED' : 'LOCATION_FAILED' };
         }
       },
@@ -906,9 +905,10 @@ export function CopilotProvider({ children }) {
   // Once the current answer has finished, ask again with the shared location.
   useEffect(() => {
     if (isStreaming || !pendingResendRef.current) return;
-    const { text, location } = pendingResendRef.current;
+    const { text, location, failed } = pendingResendRef.current;
     pendingResendRef.current = null;
-    sendMessage(`${text} (using my current location)`, { location });
+    if (failed) sendMessage(text, { locationFailed: true });
+    else sendMessage(`${text} (using my current location)`, { location });
   }, [isStreaming, sendMessage]);
 
   const value = {
