@@ -67,6 +67,13 @@ const NAV_GROUPS = [
         icon: MapPin,
         agentId: 'nav.link.find-pharmacy',
       },
+      {
+        label: 'Follow-ups',
+        description: 'Check-ins after your visit',
+        href: '/patient/followups',
+        icon: HeartPulse,
+        agentId: 'nav.link.followups',
+      },
     ],
   },
   {
@@ -89,6 +96,13 @@ const NAV_GROUPS = [
         href: '/doctor/patients',
         icon: UserCheck,
         agentId: 'nav.link.doctor-patients',
+      },
+      {
+        label: 'Follow-ups',
+        description: 'Patients who need a call',
+        href: '/doctor/followups',
+        icon: HeartPulse,
+        agentId: 'nav.link.doctor-followups',
       },
     ],
   },

@@ -17,6 +17,7 @@ function requireAllModels() {
   require('../models/AuditLog');
   require('../models/SurveillanceBaseline');
   require('../models/InventoryMovement');
+  require('../models/FollowUp');
 }
 
 function patchModelWithInMemoryFallback(model) {

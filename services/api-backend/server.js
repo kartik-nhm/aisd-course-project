@@ -52,6 +52,10 @@ async function startServer() {
   const surveillanceWorker = startSurveillanceWorker({ stompBroker });
   app.set('surveillanceWorker', surveillanceWorker);
 
+  // Follow-up agent: sends due check-ins and flags patients who need the doctor
+  const { startFollowUpWorker } = require('./src/services/followUpAgent');
+  app.set('followUpWorker', startFollowUpWorker({ stompBroker }));
+
   server.listen(env.PORT, () => {
     console.log(`[SmartTelehealth] API Gateway listening at http://localhost:${env.PORT}`);
     console.log(`[SmartTelehealth] STOMP WebSocket listening at ws://localhost:${env.PORT}/telehealth-ws`);

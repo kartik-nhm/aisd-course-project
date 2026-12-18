@@ -21,6 +21,7 @@ const {
   requireRoleIfAuthenticated,
   recordAuditLog,
 } = require('../middleware/auth');
+const { createFollowUpPlan } = require('../services/followUpAgent');
 const { env } = require('../config/env');
 const { doctorHasTreated, mergeAllergies, recordRoomPair } = require('../services/rosterService');
 
@@ -915,6 +916,13 @@ router.post('/:id/sign', requireAuth(['doctor', 'admin']), requireHumanDoctor, a
         }
       );
       return res.status(500).json({ error: auditErr.message });
+    }
+
+    // Plan the follow-up check-ins. A failure here must never undo a valid signature.
+    try {
+      await createFollowUpPlan(updated);
+    } catch (planErr) {
+      console.warn('[FollowUp] could not plan follow-up:', planErr.message);
     }
 
     return res.json({
