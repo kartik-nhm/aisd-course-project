@@ -235,7 +235,7 @@ export default function Header() {
               </span>
             </Link>
 
-            <nav ref={navMenuRef} className="hidden lg:flex items-center gap-1.5 shrink-0" aria-label="Primary">
+            <nav ref={navMenuRef} className="hidden xl:flex items-center gap-1.5 shrink-0" aria-label="Primary">
               <Link
                 href="/"
                 data-agent-id="nav.link.overview"
@@ -499,7 +499,7 @@ export default function Header() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
-              className="lg:hidden p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white transition"
+              className="xl:hidden p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white transition"
               aria-label="Toggle Navigation"
             >
               {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -509,7 +509,7 @@ export default function Header() {
 
         {/* Mobile / Tablet Grouped Navigation Menu */}
         {mobileMenuOpen && (
-          <div className="lg:hidden py-3 border-t border-slate-800/80 space-y-3">
+          <div className="xl:hidden py-3 border-t border-slate-800/80 space-y-3">
             <Link
               href="/"
               onClick={() => setMobileMenuOpen(false)}
