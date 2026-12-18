@@ -73,8 +73,8 @@ function broadcastStompAlert(stompBroker, alert, options = {}) {
  */
 async function sendEmailAdvisory({ recipientEmails, alert, resendApiKey, senderEmail = 'alerts@telehealth.local' }) {
   if (!resendApiKey) {
-    console.warn('[AlertDispatcher] RESEND_API_KEY missing. Skipping email dispatch.');
-    return { success: false, reason: 'RESEND_API_KEY missing' };
+    console.log('[AlertDispatcher] Email advisories are off (PHARMACY_ALERT_EMAIL_ENABLED is not true, or no RESEND_API_KEY). In-app alerts are unaffected.');
+    return { success: false, reason: 'EMAIL_DISABLED' };
   }
 
   if (!recipientEmails || recipientEmails.length === 0) {

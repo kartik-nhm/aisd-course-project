@@ -222,7 +222,7 @@ function getStompBroker(req) {
 async function dispatchDeduplicatedSurgeAlerts({
   alerts = [],
   stompBroker = null,
-  resendApiKey = env.RESEND_API_KEY,
+  resendApiKey = env.PHARMACY_ALERT_EMAIL_ENABLED ? env.RESEND_API_KEY : '',
   senderEmail = env.RESEND_SENDER_EMAIL,
   isSynthetic = false,
 }) {
