@@ -84,6 +84,7 @@ const TOOL_DEFINITIONS = [
         toolName: 'triage_patient_symptoms',
         delegatedBy: ctx.auth?.subject || 'anonymous',
         requestId: ctx.requestId,
+        timeoutMs: 35000, // chat runs an LLM call that can take 7-25s
       });
 
       if (!res.ok) return { ok: false, status: res.status, error: res.error, result: res.data };
@@ -875,8 +876,14 @@ const TOOL_DEFINITIONS = [
 
 const TOOL_MAP = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t]));
 
-function listTools() {
-  return TOOL_DEFINITIONS.map((t) => ({
+/**
+ * Lists tools. With a signed-in role, only the tools that role may call are returned;
+ * without one the full catalog is returned (calls are still checked per role).
+ */
+function listTools(role = '') {
+  const r = String(role || '').toLowerCase().trim();
+  const visible = r ? TOOL_DEFINITIONS.filter((t) => (t.allowedRoles || []).includes(r)) : TOOL_DEFINITIONS;
+  return visible.map((t) => ({
     name: t.name,
     description: t.description,
     inputSchema: t.inputSchema.toJsonSchema(),

@@ -6,7 +6,7 @@
  * Categorizes cases into: Low, Medium, High, Critical
  */
 
-const { fetchWithTimeout } = require('./speechToText');
+const { fetchWithTimeout, fetchWithRetry } = require('./speechToText');
 const { parseVitals } = require('./entityExtractor');
 
 const UNASSESSED_RATIONALE = 'Not assessed automatically. The doctor must set the urgency.';
@@ -119,7 +119,7 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
   const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
 
   try {
-    const res = await fetchWithTimeout(endpoint, {
+    const res = await fetchWithRetry(endpoint, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${tokenlabApiKey}`,
@@ -131,11 +131,11 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
           { role: 'system', content: TRIAGE_PROMPT },
           { role: 'user', content: `CONSULTATION DATA:\n${text}` },
         ],
-        max_tokens: 150,
+        max_tokens: 200,
         temperature: 0.1,
         reasoning_effort: 'none',
       }),
-    }, 15000);
+    }, 30000);
 
     if (!res.ok) return null;
     const data = await res.json();
@@ -152,7 +152,8 @@ async function classifyWithTokenLab(text, tokenlabApiKey, tokenlabApiBase = 'htt
       source: 'llm',
       needsReview: true,
     };
-  } catch (_e) {
+  } catch (e) {
+    console.warn('[Triage] TokenLab classification failed, falling back:', e.message);
     return null;
   }
 }

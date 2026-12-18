@@ -17,7 +17,7 @@ const router = express.Router();
 router.use(attachAuth);
 
 const MAX_ORCHESTRATOR_STEPS = 5; // Strict bound <= 6
-const STREAM_LATENCY_BUDGET_MS = 25000;
+const STREAM_LATENCY_BUDGET_MS = 45000;
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const MAX_PENDING_ACTIONS = 500;
 
@@ -289,14 +289,14 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
   ].join('\n');
 
   const timeoutController = new AbortController();
-  const timeout = setTimeout(() => timeoutController.abort(), 6500);
+  const timeout = setTimeout(() => timeoutController.abort(), 15000);
   const onParentAbort = () => timeoutController.abort();
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
   try {
     let rawText = '';
     if (hasTokenLab) {
-      const res = await fetch(`${env.TOKENLAB_API_BASE.replace(/\/+$/, '')}/chat/completions`, {
+      const callPlanner = () => fetch(`${env.TOKENLAB_API_BASE.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -305,7 +305,8 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
         body: JSON.stringify({
           model: env.TOKENLAB_MODEL,
           temperature: 0.1,
-          max_tokens: 400,
+          max_tokens: 500,
+          reasoning_effort: 'none',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: redactedMsg },
@@ -313,9 +314,17 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
         }),
         signal: timeoutController.signal,
       });
+      let res = await callPlanner();
+      if ([429, 502, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 1000));
+        res = await callPlanner();
+      }
       if (res.ok) {
         const json = await res.json();
         rawText = json?.choices?.[0]?.message?.content || '';
+        if (!rawText) console.warn(`[Copilot] planner got empty content (finish_reason=${json?.choices?.[0]?.finish_reason}); using deterministic plan`);
+      } else {
+        console.warn(`[Copilot] planner HTTP ${res.status}; using deterministic plan`);
       }
     }
 
@@ -341,7 +350,8 @@ async function tryRemoteLlmPlan({ message, route, role, uiTools, vacpState, sign
     const parsed = JSON.parse(cleaned);
     if (!parsed || !Array.isArray(parsed.steps)) return null;
     return parsed;
-  } catch {
+  } catch (err) {
+    console.warn('[Copilot] LLM planner unavailable, using deterministic plan:', err?.message);
     return null;
   } finally {
     clearTimeout(timeout);
@@ -464,7 +474,7 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
     }
 
     // Stock deficits summary
-    if (/\b(deficit|shortage|low\s+stock|stock|inventory)\b/i.test(q)) {
+    if (/\b(deficit|shortage|low\s+stock|low\s+(on|in)\b|running\s+(low|out)|run\s+out|out\s+of\s+stock|stock|inventory)\b/i.test(q)) {
       return {
         steps: [
           { kind: 'mcp', name: 'analyze_pharmacy_deficit', args: { pharmacyEmail: auth?.email } },
@@ -1157,3 +1167,4 @@ router.post('/confirm', requireAuth(), async (req, res) => {
 });
 
 module.exports = router;
+module.exports.buildDeterministicPlan = buildDeterministicPlan;

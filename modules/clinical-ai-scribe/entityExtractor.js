@@ -7,7 +7,7 @@
  * rule-based heuristic clinical fallback for zero-API-key offline execution.
  */
 
-const { fetchWithTimeout } = require('./speechToText');
+const { fetchWithTimeout, fetchWithRetry } = require('./speechToText');
 
 const CLINICAL_PROMPT = `
 You are an expert clinical AI medical scribe. Analyze the following doctor-patient consultation transcript with precision.
@@ -403,7 +403,7 @@ async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase =
   const endpoint = `${tokenlabApiBase.replace(/\/$/, '')}/chat/completions`;
 
   try {
-    const res = await fetchWithTimeout(endpoint, {
+    const res = await fetchWithRetry(endpoint, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${tokenlabApiKey}`,
@@ -415,11 +415,11 @@ async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase =
           { role: 'system', content: CLINICAL_PROMPT },
           { role: 'user', content: `TRANSCRIPT:\n${transcript}` },
         ],
-        max_tokens: 500,
+        max_tokens: 700,
         temperature: 0.1,
         reasoning_effort: 'none',
       }),
-    }, 15000);
+    }, 60000); // the scribe is not latency-sensitive; the model streams ~17 tok/s
 
     if (!res.ok) {
       console.warn(`[ClinicalScribe] TokenLab HTTP ${res.status}. Falling back.`);
@@ -428,7 +428,10 @@ async function extractWithTokenLab(transcript, tokenlabApiKey, tokenlabApiBase =
 
     const json = await res.json();
     const content = (json?.choices?.[0]?.message?.content || '').trim();
-    if (!content) return null;
+    if (!content) {
+      console.warn(`[ClinicalScribe] TokenLab returned empty content (finish_reason=${json?.choices?.[0]?.finish_reason}). Falling back.`);
+      return null;
+    }
 
     const cleanedJson = extractJson(content);
     const parsed = JSON.parse(cleanedJson);

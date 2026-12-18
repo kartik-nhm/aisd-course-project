@@ -125,7 +125,7 @@ async function handleJsonRpcMessage(message, rawCtx = {}) {
   }
 
   if (method === 'tools/list') {
-    return isNotification ? null : jsonRpcResult(id, { tools: listTools() });
+    return isNotification ? null : jsonRpcResult(id, { tools: listTools(ctx.auth?.role) });
   }
 
   if (method === 'tools/call') {

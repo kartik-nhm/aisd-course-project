@@ -21,6 +21,26 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIM
   }
 }
 
+/**
+ * fetchWithTimeout, retried once when the connection itself failed
+ * (connect timeout / reset). A request that ran out of time is not retried.
+ */
+async function fetchWithRetry(url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+  try {
+    const res = await fetchWithTimeout(url, options, timeoutMs);
+    if (![429, 502, 503, 504].includes(res.status)) return res;
+    // The model service is briefly unavailable or rate limited: wait and try once more.
+    await new Promise((r) => setTimeout(r, 1500));
+    return await fetchWithTimeout(url, options, timeoutMs);
+  } catch (err) {
+    const connectFailure = err?.name !== 'AbortError'
+      && /fetch failed|ECONNRESET|ETIMEDOUT|ConnectTimeout|UND_ERR/i.test(`${err?.message} ${err?.cause?.code || ''} ${err?.cause?.message || ''}`);
+    if (!connectFailure) throw err;
+    await new Promise((r) => setTimeout(r, 500));
+    return fetchWithTimeout(url, options, timeoutMs);
+  }
+}
+
 async function uploadAudioBuffer(buffer, apiKey, baseUrl = 'https://api.assemblyai.com/v2') {
   const response = await fetchWithTimeout(`${baseUrl}/upload`, {
     method: 'POST',
@@ -197,4 +217,5 @@ module.exports = {
   requestTranscription,
   pollTranscriptResult,
   fetchWithTimeout,
+  fetchWithRetry,
 };
