@@ -734,16 +734,17 @@ function buildDeterministicPlan({ message, route, effectiveRole, auth, uiTools =
 
   // 6. "What can you do / help": plain guidance for the person's role (no technical details).
   if (/\b(tools?|capabilities|what can you do|help|safety|boundaries)\b/i.test(q)) {
-    return { steps: [], infoNote: plainHelp(effectiveRole) };
+    return { steps: [], infoNote: plainHelp(effectiveRole), fallback: true };
   }
 
   // Fallback for general queries: a helpful reply for the person's role, not a technical dump.
   if (vacpCapabilities) {
-    return { steps: [], infoNote: plainHelp(effectiveRole) };
+    return { steps: [], infoNote: plainHelp(effectiveRole), fallback: true };
   }
 
   return {
     steps: [{ kind: 'mcp', name: 'triage_patient_symptoms', args: { message: q, pincode } }],
+    fallback: true,
   };
 }
 
@@ -791,7 +792,13 @@ function summarizeStepResult(toolName, result) {
 
   if (toolName === 'get_patient_ehr') {
     const s = result.piiMinimizedSummary || {};
-    return `EHR summary (${s.patientRef || 'patient'}, Blood: ${s.bloodType || 'N/A'}, Visits: ${result.visitsCount ?? 0}, Docs: ${(result.documents || []).length}). Untrusted clinical strings are isolated inside <untrusted_clinical_data> delimiters.`;
+    const visits = Number(result.visitsCount ?? 0);
+    const docs = (result.documents || []).length;
+    const blood = s.bloodType && s.bloodType !== 'N/A' ? ` Blood group: ${s.bloodType}.` : '';
+    const counts = visits === 0 && docs === 0
+      ? 'There are no visits or documents on file yet.'
+      : `There ${visits === 1 ? 'is 1 visit' : `are ${visits} visits`} and ${docs === 1 ? '1 document' : `${docs} documents`} on file.`;
+    return `${counts}${blood} The full records are shown on this page.`;
   }
 
   if (toolName === 'validate_prescription_safety') {
@@ -959,8 +966,9 @@ router.post('/stream', async (req, res) => {
       if (mappedSteps.every((st) => st.kind === 'clinical_sign' || mcpServer.listTools().some((t) => t.name === st.name) || (uiTools || []).some((u) => u.name === st.name))) {
         // Keep deterministic plan when it includes write confirmation gates so safety invariants are guaranteed
         const hasWriteGate = deterministic.steps.some((s) => s.kind === 'write_confirm');
-        // Some plans (like nearby pharmacies) must keep their own steps: the model plan can drop needed arguments.
-        if (!hasWriteGate && !deterministic.authoritative) {
+        // The model plan is used only when no fixed rule matched the question. A matched rule already has
+        // the right tool and arguments (the model plan dropped required ones, e.g. the patient's phone).
+        if (!hasWriteGate && !deterministic.authoritative && deterministic.fallback) {
           plan = { steps: mappedSteps };
         }
       }
