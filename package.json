@@ -11,6 +11,7 @@
     "start:backend": "cd services/api-backend && npm run dev",
     "start:ai": "cd services/ai-service && uvicorn app:app --host 0.0.0.0 --port 8000 --reload",
     "start:frontend": "cd services/web-frontend && npm run dev",
+    "discover": "node scripts/discover-lan.js",
     "test": "node tests/verify_milestone_50.js && node tests/verify_modules.js",
     "test:milestone": "node tests/verify_milestone_50.js",
     "test:milestone90": "node tests/verify_milestone_90.js",

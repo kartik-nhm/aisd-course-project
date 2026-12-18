@@ -14,7 +14,12 @@ module.exports = {
   DEV_SURVEILLANCE_SALT_SECRET,
   env: {
     NODE_ENV: process.env.NODE_ENV || 'development',
+    HOST: process.env.HOST || '0.0.0.0',
     PORT: Number(process.env.PORT || 8080),
+    FRONTEND_PORT: Number(process.env.FRONTEND_PORT || 3000),
+    AI_SERVICE_PORT: Number(process.env.AI_SERVICE_PORT || 8000),
+    DISCOVERY_UDP_PORT: Number(process.env.DISCOVERY_UDP_PORT || 41234),
+    ENABLE_NETWORK_DISCOVERY: String(process.env.ENABLE_NETWORK_DISCOVERY ?? 'true').trim().toLowerCase() !== 'false',
     MONGO_URI: process.env.MONGO_URI || 'mongodb://localhost:27017/smart_telehealth',
     JWT_SECRET: process.env.JWT_SECRET || DEV_JWT_SECRET,
     AGENT_SIGNING_SECRET: process.env.AGENT_SIGNING_SECRET || DEV_AGENT_SIGNING_SECRET,

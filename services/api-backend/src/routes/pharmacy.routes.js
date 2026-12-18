@@ -871,9 +871,10 @@ router.patch('/alerts/:alertId/status', requireAuth(['pharmacist', 'admin']), as
 
     const result = await withIdempotency(req, `patch-alert:${alertId}:${nextStatus}:${normalizedReason}`, async () => {
       const idempotencyKey = getIdempotencyKey(req);
-      const existing = await PharmacyAlert.findOne({
-        $or: [{ alertId }, { _id: alertId }],
-      }).lean();
+      let existing = await PharmacyAlert.findOne({ alertId }).lean();
+      if (!existing && /^[a-f0-9]{24}$/i.test(String(alertId || '').trim())) {
+        existing = await PharmacyAlert.findOne({ _id: alertId }).lean();
+      }
 
       if (!existing) {
         return { status: 404, body: { error: 'Pharmacy alert not found' } };

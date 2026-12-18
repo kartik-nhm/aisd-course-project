@@ -10,6 +10,11 @@ const PREFERRED_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'a
  * startedAt is the epoch time in milliseconds when recording began.
  */
 export async function startOwnMicRecording() {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    throw new Error(
+      'Browser microphone capture requires HTTPS or http://localhost (blocked on plain HTTP LAN IPs).'
+    );
+  }
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });

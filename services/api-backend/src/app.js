@@ -14,6 +14,7 @@ const doctorRoutes = require('./routes/doctor.routes');
 const recordsRoutes = require('./routes/records.routes');
 const followUpRoutes = require('./routes/followup.routes');
 const mcpServer = require('../../mcp-server/index');
+const { getNetworkInfo } = require('./services/networkDiscovery');
 
 const app = express();
 
@@ -29,14 +30,44 @@ app.use(express.urlencoded({ extended: true }));
 app.use(attachAuth);
 
 // Health Check
-app.get('/health', (_req, res) => {
+app.get('/health', (req, res) => {
+  const discovery = req.app.get('networkDiscovery');
+  const netInfo = discovery
+    ? discovery.getInfo(req.get('host'))
+    : getNetworkInfo({
+        backendPort: env.PORT,
+        frontendPort: env.FRONTEND_PORT,
+        aiPort: env.AI_SERVICE_PORT,
+        requestHost: req.get('host'),
+      });
+
   res.json({
     status: 'online',
     service: 'smart-telehealth-api-gateway',
     version: '1.0.0',
     milestone: '50% Complete (Gate 1 Baseline)',
+    network: {
+      hostname: netInfo.hostname,
+      mdnsHost: netInfo.mdnsHost,
+      primaryIp: netInfo.primaryIp,
+      frontendUrl: netInfo.urls.frontend,
+    },
     timestamp: new Date().toISOString(),
   });
+});
+
+// Network Discovery & Multi-Device Showcase Metadata
+app.get('/api/network/info', (req, res) => {
+  const discovery = req.app.get('networkDiscovery');
+  const info = discovery
+    ? discovery.getInfo(req.get('host'))
+    : getNetworkInfo({
+        backendPort: env.PORT,
+        frontendPort: env.FRONTEND_PORT,
+        aiPort: env.AI_SERVICE_PORT,
+        requestHost: req.get('host'),
+      });
+  res.json({ success: true, ...info });
 });
 
 // Mount Platform Routes

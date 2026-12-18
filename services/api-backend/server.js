@@ -3,6 +3,7 @@ const { app } = require('./src/app');
 const { connectDB } = require('./src/config/db');
 const { env, DEV_JWT_SECRET, DEV_AGENT_SIGNING_SECRET } = require('./src/config/env');
 const { TelehealthStompBroker } = require('../../modules/telehealth-signaling');
+const { getNetworkInfo, startNetworkDiscovery } = require('./src/services/networkDiscovery');
 
 /**
  * Fails fast in production if critical security secrets or RBAC flags are missing or left on defaults.
@@ -56,9 +57,44 @@ async function startServer() {
   const { startFollowUpWorker } = require('./src/services/followUpAgent');
   app.set('followUpWorker', startFollowUpWorker({ stompBroker }));
 
-  server.listen(env.PORT, () => {
-    console.log(`[SmartTelehealth] API Gateway listening at http://localhost:${env.PORT}`);
+  let networkDiscovery = null;
+  if (env.ENABLE_NETWORK_DISCOVERY) {
+    networkDiscovery = startNetworkDiscovery({
+      backendPort: env.PORT,
+      frontendPort: env.FRONTEND_PORT,
+      aiPort: env.AI_SERVICE_PORT,
+      udpPort: env.DISCOVERY_UDP_PORT,
+    });
+    app.set('networkDiscovery', networkDiscovery);
+    server.on('close', () => networkDiscovery?.stop());
+    const shutdownDiscovery = () => networkDiscovery?.stop();
+    process.once('SIGINT', shutdownDiscovery);
+    process.once('SIGTERM', shutdownDiscovery);
+  }
+
+  server.listen(env.PORT, env.HOST, () => {
+    const netInfo = networkDiscovery
+      ? networkDiscovery.getInfo()
+      : getNetworkInfo({
+          backendPort: env.PORT,
+          frontendPort: env.FRONTEND_PORT,
+          aiPort: env.AI_SERVICE_PORT,
+        });
+
+    console.log(`[SmartTelehealth] API Gateway listening on ${env.HOST}:${env.PORT} (Local: http://localhost:${env.PORT})`);
     console.log(`[SmartTelehealth] STOMP WebSocket listening at ws://localhost:${env.PORT}/telehealth-ws`);
+    if (netInfo.primaryIp) {
+      console.log(`[SmartTelehealth] LAN Showcase Web UI : ${netInfo.urls.frontend}`);
+      console.log(`[SmartTelehealth] LAN API / WebSocket  : ${netInfo.urls.backend} | ${netInfo.urls.ws}`);
+    }
+    if (netInfo.urls.mdnsFrontend) {
+      console.log(`[SmartTelehealth] mDNS (.local) Web UI : ${netInfo.urls.mdnsFrontend}`);
+    }
+    if (networkDiscovery) {
+      console.log(
+        `[SmartTelehealth] Discovery active     : Bonjour/mDNS=${networkDiscovery.status.mdnsAdvertised ? networkDiscovery.status.mdnsTool : 'off'}, UDP beacon=:${networkDiscovery.status.udpPort}`
+      );
+    }
   });
 
   return server;
