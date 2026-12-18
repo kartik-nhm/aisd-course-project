@@ -750,7 +750,9 @@ function summarizeStepResult(toolName, result) {
     const lines = list.slice(0, 6).map((ph) => {
       const stock = Array.isArray(ph.availability) && ph.availability.length
         ? ` · ${ph.availability.map((a) => `${a.medicine}: ${a.status}`).join(', ')}`
-        : '';
+        : Array.isArray(ph.inStock) && ph.inStock.length
+          ? ` · In stock: ${ph.inStock.join(', ')}`
+          : '';
       const contact = [ph.address, ph.phone].filter(Boolean).join(' · ');
       const dist = typeof ph.distanceKm === 'number' ? (ph.distanceKm < 1 ? ', under 1 km' : `, about ${ph.distanceKm} km`) : '';
       return `- **${ph.name}** (${ph.tierLabel}${dist}, ${ph.pincode})${contact ? ` — ${contact}` : ''}${stock}`;

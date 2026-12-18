@@ -288,6 +288,15 @@ async function dispatchDeduplicatedSurgeAlerts({
   return { createdAlerts, deduplicatedAlerts, dispatchResults };
 }
 
+/** Names (no quantities) of medicines a pharmacy has in stock and not expired, for public 'what is available' answers. */
+function inStockNames(inventory = [], now = new Date(), limit = 8) {
+  return (Array.isArray(inventory) ? inventory : [])
+    .filter((item) => Number(item?.quantity) > 0 && (!item?.expiryDate || new Date(item.expiryDate) > now))
+    .map((item) => String(item.medicineName || '').trim())
+    .filter(Boolean)
+    .slice(0, limit);
+}
+
 function resolveTargetPharmacyEmail(req, res) {
   const requestedEmail = String(req.body?.email || req.query?.email || req.auth?.email || '').toLowerCase().trim();
   if (!requestedEmail) {
@@ -434,6 +443,8 @@ router.get('/nearby', async (req, res) => {
             medicine,
             status: getMedicineAvailability(pharmacy.inventory || [], medicine, now),
           }));
+        } else {
+          entry.inStock = inStockNames(pharmacy.inventory, now);
         }
         return entry;
       });
@@ -474,6 +485,8 @@ router.get('/nearby', async (req, res) => {
           medicine,
           status: getMedicineAvailability(pharmacy.inventory || [], medicine, now),
         }));
+      } else {
+        entry.inStock = inStockNames(pharmacy.inventory, now);
       }
       return entry;
     });

@@ -42,6 +42,13 @@ async function main() {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 });
   console.log(`Connected to database "${mongoose.connection.db.databaseName}".`);
 
+  // --only=pharmacies adds or updates just the sample pharmacies (nothing else is touched).
+  if (process.argv.includes('--only=pharmacies')) {
+    const n = await upsertAll(Pharmacy, collections.pharmacies.data, (d) => ({ email: d.email }));
+    console.log(`  pharmacies: ${n} upserted (nothing else touched)`);
+    return;
+  }
+
   const counts = {
     ...(process.argv.includes('--with-demo-users')
       ? { users: await upsertAll(User, collections.users.data, (d) => ({ email: d.email, role: d.role })) }
